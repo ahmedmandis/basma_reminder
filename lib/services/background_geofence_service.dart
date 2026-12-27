@@ -11,6 +11,7 @@ import 'notification_service.dart';
 import 'storage_service.dart';
 
 /// رد فعل نظام التشغيل (Android GeofencingClient / iOS CLCircularRegion) في الخلفية.
+/// يدعم السياج الدائري والمضلع (يفحص دقة المضلع عند توافر إحداثيات GPS).
 @pragma('vm:entry-point')
 Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
   try {
@@ -32,14 +33,31 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
       if (idx < 0) continue;
 
       final loc = updatedLocations[idx];
-      final nowInside = eventType == AttendanceEventType.enter;
+      var nowInside = eventType == AttendanceEventType.enter;
 
-      // تجنب التكرار إذا لم تتغير الحالة فعلياً.
+      // للمضلع: إذا وصلت إحداثيات GPS دقيقة، نتحقق من الدخول/الخروج الفعلي داخل الحدود المرسومة.
+      if (loc.isPolygon && params.location != null) {
+        nowInside = GeofenceEngine.isInsideLocation(
+          location: loc,
+          latitude: params.location!.latitude,
+          longitude: params.location!.longitude,
+          wasInside: loc.currentlyInside,
+          hysteresisMeters: settings.hysteresisMeters,
+        );
+        if (nowInside == loc.currentlyInside) {
+          continue;
+        }
+      }
+
       if (loc.currentlyInside == nowInside &&
           loc.lastTransitionAt != null &&
           now.difference(loc.lastTransitionAt!).inSeconds < 90) {
         continue;
       }
+
+      final resolvedEvent = nowInside
+          ? AttendanceEventType.enter
+          : AttendanceEventType.exit;
 
       updatedLocations[idx] = loc.copyWith(
         currentlyInside: nowInside,
@@ -49,7 +67,7 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
 
       final decision = GeofenceEngine.shouldTriggerAlert(
         location: updatedLocations[idx],
-        eventType: eventType,
+        eventType: resolvedEvent,
         settings: settings,
         timestamp: now,
       );
@@ -58,11 +76,10 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
 
       double? distance;
       if (params.location != null) {
-        distance = GeofenceEngine.distanceMeters(
-          lat1: params.location!.latitude,
-          lon1: params.location!.longitude,
-          lat2: loc.latitude,
-          lon2: loc.longitude,
+        distance = GeofenceEngine.distanceToLocation(
+          location: loc,
+          latitude: params.location!.latitude,
+          longitude: params.location!.longitude,
         );
       }
 
@@ -71,7 +88,7 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
         id: recordId,
         locationId: loc.id,
         locationName: loc.name,
-        eventType: eventType,
+        eventType: resolvedEvent,
         triggeredAt: now,
         status: AttendanceStatus.pending,
         distanceMeters: distance,
@@ -82,8 +99,8 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
         recordId: recordId,
         locationId: loc.id,
         locationName: loc.name,
-        eventType: eventType,
-        alertMode: loc.alertModeFor(eventType),
+        eventType: resolvedEvent,
+        alertMode: loc.alertModeFor(resolvedEvent),
         repeatIntervalMinutes: loc.repeatIntervalMinutes,
         startedAt: now,
       );
@@ -104,7 +121,7 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
   }
 }
 
-/// يدير تسجيل السياج الجغرافي الأصلي في نظام أندرويد وiOS.
+/// يدير تسجيل السياج الجغرافي الأصلي في أندرويد وiOS (دائرة أو الدائرة المحيطة بالمضلع).
 class BackgroundGeofenceService {
   static bool _initialized = false;
 
@@ -121,7 +138,6 @@ class BackgroundGeofenceService {
     }
   }
 
-  /// يعيد مزامنة جميع مواقع العمل المفعّلة مع نظام التشغيل.
   static Future<String?> syncGeofences({
     required List<WorkLocation> locations,
     required bool isMonitoringActive,
@@ -142,16 +158,27 @@ class BackgroundGeofenceService {
         };
         if (triggers.isEmpty) continue;
 
+        double lat = loc.latitude;
+        double lng = loc.longitude;
+        double radius = loc.radiusMeters;
+
+        if (loc.isPolygon) {
+          final bounds = GeofenceEngine.boundingCircle(loc.polygonPoints);
+          lat = bounds.latitude;
+          lng = bounds.longitude;
+          radius = bounds.radiusMeters;
+        }
+
         final geofence = Geofence(
           id: loc.id,
-          location: Location(latitude: loc.latitude, longitude: loc.longitude),
-          radiusMeters: loc.radiusMeters.clamp(50.0, 5000.0),
+          location: Location(latitude: lat, longitude: lng),
+          radiusMeters: radius.clamp(50.0, 5000.0),
           triggers: triggers,
           iosSettings: const IosGeofenceSettings(initialTrigger: false),
-          androidSettings: AndroidGeofenceSettings(
-            initialTriggers: const {},
-            loiteringDelay: const Duration(seconds: 20),
-            notificationResponsiveness: const Duration(seconds: 30),
+          androidSettings: const AndroidGeofenceSettings(
+            initialTriggers: {},
+            loiteringDelay: Duration(seconds: 20),
+            notificationResponsiveness: Duration(seconds: 30),
           ),
         );
 

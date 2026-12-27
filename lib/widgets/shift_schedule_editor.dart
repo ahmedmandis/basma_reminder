@@ -4,8 +4,9 @@ import '../l10n/app_strings.dart';
 import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import 'shift_calendar_widget.dart';
 
-/// أداة مشتركة لضبط نظام العمل والورديات (دوام ثابت / 3 ورديات × 8 س / ورديتان × 12 س).
+/// أداة مشتركة لضبط نظام العمل والورديات (دوام ثابت / 3 ورديات × 8 س / ورديتان × 12 س) + التقويم.
 class ShiftScheduleEditor extends StatelessWidget {
   final WorkSchedule schedule;
   final ValueChanged<WorkSchedule> onChanged;
@@ -343,6 +344,9 @@ class ShiftScheduleEditor extends StatelessWidget {
             );
           }).toList(),
         ),
+
+        const SizedBox(height: 16),
+        ShiftCalendarWidget(schedule: schedule, onChanged: onChanged),
 
         if (showBuffers) ...[
           const Divider(height: 24),

@@ -184,6 +184,101 @@ void main() {
       expect(schedule.currentShiftAt(DateTime(2026, 12, 27, 14, 0))?.index, 0);
       expect(schedule.currentShiftAt(DateTime(2026, 12, 27, 23, 0))?.index, 1);
     });
+
+    test('applies calendar shift range and Day Off overrides', () {
+      final schedule = WorkSchedule(
+        workingDays: const {
+          DateTime.sunday,
+          DateTime.monday,
+          DateTime.tuesday,
+          DateTime.wednesday,
+          DateTime.thursday,
+        },
+        startHour: 7,
+        startMinute: 0,
+        endHour: 15,
+        endMinute: 0,
+        bufferMinutesBefore: 30,
+        bufferMinutesAfter: 30,
+        shiftSystem: ShiftSystem.threeShifts8h,
+        firstShiftStartHour: 7,
+        firstShiftStartMinute: 0,
+        activeShiftIndices: const {0}, // الافتراضي صباحية فقط
+        calendarAssignments: [
+          ShiftAssignment(
+            id: 'r1',
+            startDate: DateTime(2026, 12, 27),
+            endDate: DateTime(2026, 12, 29),
+            shiftIndex: 1, // مسائية (15:00 - 23:00)
+          ),
+          ShiftAssignment(
+            id: 'r2',
+            startDate: DateTime(2026, 12, 30),
+            endDate: DateTime(2026, 12, 30),
+            shiftIndex: -1, // إجازة
+          ),
+        ],
+      );
+
+      // 28 ديسمبر صباحاً -> خارج الوردية لأن التقويم يحدد مسائية!
+      expect(schedule.isWithinSchedule(DateTime(2026, 12, 28, 9, 0)), isFalse);
+      // 28 ديسمبر الساعة 17:00 -> داخل الوردية المسائية المحددة من التقويم!
+      expect(schedule.isWithinSchedule(DateTime(2026, 12, 28, 17, 0)), isTrue);
+      expect(schedule.currentShiftAt(DateTime(2026, 12, 28, 17, 0))?.index, 1);
+      // 30 ديسمبر -> إجازة من التقويم!
+      expect(schedule.isWithinSchedule(DateTime(2026, 12, 30, 10, 0)), isFalse);
+    });
+  });
+
+  group('Polygon Geofence', () {
+    test('detects enter and exit inside custom polygon boundary', () {
+      const square = [
+        GeoPoint(latitude: 30.0440, longitude: 31.2350),
+        GeoPoint(latitude: 30.0440, longitude: 31.2360),
+        GeoPoint(latitude: 30.0450, longitude: 31.2360),
+        GeoPoint(latitude: 30.0450, longitude: 31.2350),
+      ];
+
+      expect(GeofenceEngine.polygonAreaSquareMeters(square), greaterThan(5000));
+      final bounds = GeofenceEngine.boundingCircle(square);
+      expect(bounds.radiusMeters, greaterThan(50));
+
+      const polyLoc = WorkLocation(
+        id: 'factory',
+        name: 'المصنع',
+        latitude: 30.0445,
+        longitude: 31.2355,
+        shape: GeofenceShape.polygon,
+        polygonPoints: square,
+      );
+
+      final settings = AppSettings.defaults();
+      final shiftTime = DateTime(2026, 12, 27, 8, 15);
+
+      // نقطة داخل المضلع -> دخول!
+      final enterRes = GeofenceEngine.evaluatePosition(
+        locations: [polyLoc],
+        latitude: 30.0445,
+        longitude: 31.2355,
+        settings: settings,
+        timestamp: shiftTime,
+      );
+      expect(enterRes.transitions.length, 1);
+      expect(enterRes.transitions.first.eventType, AttendanceEventType.enter);
+      expect(enterRes.transitions.first.shouldAlert, isTrue);
+
+      // نقطة خارج المضلع بـ ~110 متر -> خروج!
+      final exitRes = GeofenceEngine.evaluatePosition(
+        locations: enterRes.updatedLocations,
+        latitude: 30.0460,
+        longitude: 31.2355,
+        settings: settings,
+        timestamp: shiftTime,
+      );
+      expect(exitRes.transitions.length, 1);
+      expect(exitRes.transitions.first.eventType, AttendanceEventType.exit);
+      expect(exitRes.updatedLocations.first.currentlyInside, isFalse);
+    });
   });
 
   group('ExportService', () {

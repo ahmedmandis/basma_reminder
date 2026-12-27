@@ -190,8 +190,14 @@ class _WorkLocationCard extends StatelessWidget {
                 runSpacing: 6,
                 children: [
                   _ChipInfo(
-                    icon: Icons.radar_rounded,
-                    text: s.radiusChip(location.radiusMeters.round()),
+                    icon: location.isPolygon
+                        ? Icons.polyline_rounded
+                        : Icons.radar_rounded,
+                    text: location.isPolygon
+                        ? (isEn
+                              ? 'Polygon (${location.polygonPoints.length} pts)'
+                              : 'مضلع (${location.polygonPoints.length} نقاط)')
+                        : s.radiusChip(location.radiusMeters.round()),
                   ),
                   if (distanceMeters != null)
                     _ChipInfo(

@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 import '../models/models.dart';
 
-/// نتيجة انتقال المستخدم داخل أو خارج سياج جغرافي.
+/// نتيجة انتقال المستخدم داخل أو خارج سياج جغرافي (دائرة أو مضلع).
 class GeofenceTransition {
   final WorkLocation location;
   final AttendanceEventType eventType;
@@ -20,7 +20,7 @@ class GeofenceTransition {
   });
 }
 
-/// محرك حساب المسافات والسياج الجغرافي مع منع التذبذب (Hysteresis) والتحقق من الدوام.
+/// محرك حساب المسافات والسياج الجغرافي (Circle + Polygon) مع منع التذبذب والتحقق من الورديات والتقويم.
 class GeofenceEngine {
   static const double _earthRadiusMeters = 6371000.0;
 
@@ -45,8 +45,190 @@ class GeofenceEngine {
 
   static double _degToRad(double deg) => deg * (math.pi / 180.0);
 
-  /// يقيّم موقع الجهاز الحالي مقابل جميع مواقع العمل المفعّلة.
-  /// يُرجع الانتقالات التي حدثت فقط (دخول أو خروج) مع تحديث حالة `currentlyInside`.
+  /// يتحقق مما إذا كانت النقطة داخل المضلع باستخدام خوارزمية Ray Casting.
+  static bool isPointInPolygon({
+    required double latitude,
+    required double longitude,
+    required List<GeoPoint> polygon,
+  }) {
+    if (polygon.length < 3) return false;
+    var inside = false;
+    for (int i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      final yi = polygon[i].latitude;
+      final xi = polygon[i].longitude;
+      final yj = polygon[j].latitude;
+      final xj = polygon[j].longitude;
+
+      final intersects =
+          ((yi > latitude) != (yj > latitude)) &&
+          (longitude <
+              (xj - xi) * (latitude - yi) / ((yj - yi) == 0 ? 1e-12 : (yj - yi)) +
+                  xi);
+      if (intersects) inside = !inside;
+    }
+    return inside;
+  }
+
+  /// يحسب أقصر مسافة من نقطة إلى حدود المضلع بالمتر (للاستخدام في منع التذبذب وعرض البُعد).
+  static double distanceToPolygonMeters({
+    required double latitude,
+    required double longitude,
+    required List<GeoPoint> polygon,
+  }) {
+    if (polygon.isEmpty) return double.infinity;
+    if (polygon.length == 1) {
+      return distanceMeters(
+        lat1: latitude,
+        lon1: longitude,
+        lat2: polygon.first.latitude,
+        lon2: polygon.first.longitude,
+      );
+    }
+
+    // تقريب مسطح دقيق للمسافات المحلية (أقل من بضعة كيلومترات).
+    final refLatRad = _degToRad(latitude);
+    final metersPerDegLat = 111320.0;
+    final metersPerDegLon = 111320.0 * math.cos(refLatRad);
+
+    double best = double.infinity;
+    for (var i = 0; i < polygon.length; i++) {
+      final a = polygon[i];
+      final b = polygon[(i + 1) % polygon.length];
+
+      final ax = (a.longitude - longitude) * metersPerDegLon;
+      final ay = (a.latitude - latitude) * metersPerDegLat;
+      final bx = (b.longitude - longitude) * metersPerDegLon;
+      final by = (b.latitude - latitude) * metersPerDegLat;
+
+      final dx = bx - ax;
+      final dy = by - ay;
+      final lenSq = dx * dx + dy * dy;
+      final t = lenSq == 0 ? 0.0 : ((-ax * dx - ay * dy) / lenSq).clamp(0.0, 1.0);
+      final px = ax + t * dx;
+      final py = ay + t * dy;
+      final dist = math.sqrt(px * px + py * py);
+      if (dist < best) best = dist;
+    }
+    return best;
+  }
+
+  /// يحسب الدائرة المحيطة بالمضلع (مركز + أكبر نصف قطر) لتسجيلها في نظام الخلفية بأندرويد/iOS.
+  static ({double latitude, double longitude, double radiusMeters})
+  boundingCircle(List<GeoPoint> polygon) {
+    if (polygon.isEmpty) {
+      return (latitude: 30.0444, longitude: 31.2357, radiusMeters: 150.0);
+    }
+    var sumLat = 0.0;
+    var sumLon = 0.0;
+    for (final p in polygon) {
+      sumLat += p.latitude;
+      sumLon += p.longitude;
+    }
+    final centerLat = sumLat / polygon.length;
+    final centerLon = sumLon / polygon.length;
+
+    var maxRadius = 0.0;
+    for (final p in polygon) {
+      final d = distanceMeters(
+        lat1: centerLat,
+        lon1: centerLon,
+        lat2: p.latitude,
+        lon2: p.longitude,
+      );
+      if (d > maxRadius) maxRadius = d;
+    }
+
+    return (
+      latitude: centerLat,
+      longitude: centerLon,
+      radiusMeters: math.max(50.0, maxRadius + 20.0),
+    );
+  }
+
+  /// يقدّر مساحة المضلع بالمتر المربع (معادلة Shoelace في الإحداثيات المحلية).
+  static double polygonAreaSquareMeters(List<GeoPoint> polygon) {
+    if (polygon.length < 3) return 0.0;
+    final refLat =
+        polygon.map((p) => p.latitude).reduce((a, b) => a + b) / polygon.length;
+    final metersPerDegLat = 111320.0;
+    final metersPerDegLon = 111320.0 * math.cos(_degToRad(refLat));
+
+    double area = 0.0;
+    for (var i = 0; i < polygon.length; i++) {
+      final j = (i + 1) % polygon.length;
+      final xi = polygon[i].longitude * metersPerDegLon;
+      final yi = polygon[i].latitude * metersPerDegLat;
+      final xj = polygon[j].longitude * metersPerDegLon;
+      final yj = polygon[j].latitude * metersPerDegLat;
+      area += xi * yj - xj * yi;
+    }
+    return area.abs() / 2.0;
+  }
+
+  /// المسافة بالمتر إلى موقع عمل (0 إذا كان داخل المضلع، أو المسافة لأقرب حد).
+  static double distanceToLocation({
+    required WorkLocation location,
+    required double latitude,
+    required double longitude,
+  }) {
+    if (location.isPolygon) {
+      if (isPointInPolygon(
+        latitude: latitude,
+        longitude: longitude,
+        polygon: location.polygonPoints,
+      )) {
+        return 0.0;
+      }
+      return distanceToPolygonMeters(
+        latitude: latitude,
+        longitude: longitude,
+        polygon: location.polygonPoints,
+      );
+    }
+    return distanceMeters(
+      lat1: latitude,
+      lon1: longitude,
+      lat2: location.latitude,
+      lon2: location.longitude,
+    );
+  }
+
+  /// يحدد ما إذا كان الموقع الجغرافي داخل السياج مع مراعاة هامش منع التذبذب.
+  static bool isInsideLocation({
+    required WorkLocation location,
+    required double latitude,
+    required double longitude,
+    required bool wasInside,
+    required double hysteresisMeters,
+  }) {
+    if (location.isPolygon) {
+      final insidePoly = isPointInPolygon(
+        latitude: latitude,
+        longitude: longitude,
+        polygon: location.polygonPoints,
+      );
+      if (insidePoly) return true;
+      if (!wasInside) return false;
+      final borderDist = distanceToPolygonMeters(
+        latitude: latitude,
+        longitude: longitude,
+        polygon: location.polygonPoints,
+      );
+      return borderDist <= hysteresisMeters;
+    }
+
+    final dist = distanceMeters(
+      lat1: latitude,
+      lon1: longitude,
+      lat2: location.latitude,
+      lon2: location.longitude,
+    );
+    return wasInside
+        ? dist <= (location.radiusMeters + hysteresisMeters)
+        : dist <= location.radiusMeters;
+  }
+
+  /// يقيّم موقع الجهاز الحالي مقابل جميع مواقع العمل المفعّلة (دائرة ومضلع).
   static ({
     List<WorkLocation> updatedLocations,
     List<GeofenceTransition> transitions,
@@ -66,24 +248,20 @@ class GeofenceEngine {
         continue;
       }
 
-      final dist = distanceMeters(
-        lat1: latitude,
-        lon1: longitude,
-        lat2: loc.latitude,
-        lon2: loc.longitude,
+      final wasInside = loc.currentlyInside;
+      final isNowInside = isInsideLocation(
+        location: loc,
+        latitude: latitude,
+        longitude: longitude,
+        wasInside: wasInside,
+        hysteresisMeters: settings.hysteresisMeters,
       );
 
-      final enterThreshold = loc.radiusMeters;
-      final exitThreshold = loc.radiusMeters + settings.hysteresisMeters;
-
-      final bool wasInside = loc.currentlyInside;
-      final bool isNowInside;
-      if (wasInside) {
-        // لتفادي التذبذب عند حافة الدائرة (مثال 149-151 م)، لا يُعدّ خارجاً إلا بعد تجاوز الهامش.
-        isNowInside = dist <= exitThreshold;
-      } else {
-        isNowInside = dist <= enterThreshold;
-      }
+      final dist = distanceToLocation(
+        location: loc,
+        latitude: latitude,
+        longitude: longitude,
+      );
 
       if (wasInside != isNowInside) {
         final eventType = isNowInside
@@ -119,7 +297,6 @@ class GeofenceEngine {
     return (updatedLocations: updated, transitions: transitions);
   }
 
-  /// يتحقق مما إذا كان يجب إطلاق تنبيه لحدث دخول أو خروج معيّن.
   static ({bool shouldAlert, String? reason}) shouldTriggerAlert({
     required WorkLocation location,
     required AttendanceEventType eventType,

@@ -1,6 +1,93 @@
 import 'dart:convert';
 import '../utils/formatters.dart';
 
+/// نقطة جغرافية بسيطة (خط عرض وخط طول) لحدود السياج الجغرافي المضلع.
+class GeoPoint {
+  final double latitude;
+  final double longitude;
+
+  const GeoPoint({required this.latitude, required this.longitude});
+
+  Map<String, dynamic> toMap() => {
+    'lat': latitude,
+    'lng': longitude,
+  };
+
+  factory GeoPoint.fromMap(Map<String, dynamic> map) => GeoPoint(
+    latitude: (map['lat'] as num?)?.toDouble() ?? 0.0,
+    longitude: (map['lng'] as num?)?.toDouble() ?? 0.0,
+  );
+}
+
+/// شكل السياج الجغرافي (دائرة بنصف قطر أو مضلع مخصّص بالتحديد على الخريطة).
+enum GeofenceShape { circle, polygon }
+
+extension GeofenceShapeX on GeofenceShape {
+  String label({bool isEn = false}) => switch (this) {
+    GeofenceShape.circle => isEn ? 'Circle' : 'دائرة',
+    GeofenceShape.polygon => isEn ? 'Polygon Area' : 'تحديد الحدود (مضلع)',
+  };
+
+  String toJson() => name;
+
+  static GeofenceShape fromJson(String? value) {
+    return GeofenceShape.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => GeofenceShape.circle,
+    );
+  }
+}
+
+/// تعيين وردية (أو إجازة) على مدى أيام محدد من التقويم.
+class ShiftAssignment {
+  final String id;
+  final DateTime startDate; // YYYY-MM-DD (local date only)
+  final DateTime endDate; // YYYY-MM-DD (inclusive)
+
+  /// `-1` = إجازة (Day Off)، أو `0..2` لنظام 3 ورديات / `0..1` لنظام ورديتين / `0` للدوام الثابت.
+  final int shiftIndex;
+
+  const ShiftAssignment({
+    required this.id,
+    required this.startDate,
+    required this.endDate,
+    required this.shiftIndex,
+  });
+
+  bool get isDayOff => shiftIndex < 0;
+
+  DateTime get normalizedStart =>
+      DateTime(startDate.year, startDate.month, startDate.day);
+  DateTime get normalizedEnd =>
+      DateTime(endDate.year, endDate.month, endDate.day);
+
+  bool coversDate(DateTime date) {
+    final d = DateTime(date.year, date.month, date.day);
+    return !d.isBefore(normalizedStart) && !d.isAfter(normalizedEnd);
+  }
+
+  int get dayCount => normalizedEnd.difference(normalizedStart).inDays + 1;
+
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'startDate': formatIsoDateKey(normalizedStart),
+    'endDate': formatIsoDateKey(normalizedEnd),
+    'shiftIndex': shiftIndex,
+  };
+
+  factory ShiftAssignment.fromMap(Map<String, dynamic> map) {
+    final s = DateTime.tryParse(map['startDate'] as String? ?? '') ??
+        DateTime.now();
+    final e = DateTime.tryParse(map['endDate'] as String? ?? '') ?? s;
+    return ShiftAssignment(
+      id: map['id'] as String? ?? '',
+      startDate: DateTime(s.year, s.month, s.day),
+      endDate: DateTime(e.year, e.month, e.day),
+      shiftIndex: (map['shiftIndex'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 /// نوع التنبيه المطلوب عند الوصول أو المغادرة.
 enum AlertMode {
   /// إشعار عادي لمرة واحدة بصوت واهتزاز.
@@ -127,7 +214,6 @@ class ShiftWindow {
     if (!checkFromPreviousDay) {
       return nowMinutes >= windowStart && nowMinutes <= windowEnd;
     }
-    // فحص تكملة الوردية التي بدأت أمس وامتدت بعد منتصف الليل.
     if (windowEnd <= 1440) return false;
     return (nowMinutes + 1440) <= windowEnd;
   }
@@ -197,32 +283,22 @@ extension AttendanceStatusX on AttendanceStatus {
   }
 }
 
-/// جدول أيام وساعات العمل والورديات (يدعم الدوام الثابت و3 ورديات × 8 س وورديتان × 12 س).
+/// جدول أيام وساعات العمل والورديات + تعيينات مدى الورديات من التقويم.
 class WorkSchedule {
-  /// أيام العمل بنظام ISO: 1=الإثنين .. 7=الأحد.
-  /// الافتراضي لمصر: الأحد إلى الخميس (7, 1, 2, 3, 4).
   final Set<int> workingDays;
   final int startHour;
   final int startMinute;
   final int endHour;
   final int endMinute;
-
-  /// مهلة قبل بدء الدوام/الوردية (بالدقائق) لبدء قبول تنبيهات الوصول.
   final int bufferMinutesBefore;
-
-  /// مهلة بعد انتهاء الدوام/الوردية (بالدقائق) لاستمرار قبول تنبيهات المغادرة.
   final int bufferMinutesAfter;
-
-  /// نظام الورديات.
   final ShiftSystem shiftSystem;
-
-  /// وقت بداية الوردية الأولى (يُشتق منه باقي الورديات تلقائياً).
   final int firstShiftStartHour;
   final int firstShiftStartMinute;
-
-  /// أرقام الورديات المفعّلة (0..2 للـ 3 ورديات، أو 0..1 للورديتين).
-  /// فارغة أو كاملة = كل الورديات (مثالي للعمل بنظام التدوير).
   final Set<int> activeShiftIndices;
+
+  /// تعيينات الورديات حسب مدى تواريخ من التقويم (آخر تعيين يغطي اليوم له الأولوية).
+  final List<ShiftAssignment> calendarAssignments;
 
   const WorkSchedule({
     required this.workingDays,
@@ -236,6 +312,7 @@ class WorkSchedule {
     this.firstShiftStartHour = 7,
     this.firstShiftStartMinute = 0,
     this.activeShiftIndices = const {0, 1, 2},
+    this.calendarAssignments = const [],
   });
 
   factory WorkSchedule.egyptDefault() => const WorkSchedule(
@@ -256,14 +333,23 @@ class WorkSchedule {
     firstShiftStartHour: 7,
     firstShiftStartMinute: 0,
     activeShiftIndices: {0, 1, 2},
+    calendarAssignments: [],
   );
 
   int get startMinutesOfDay => startHour * 60 + startMinute;
   int get endMinutesOfDay => endHour * 60 + endMinute;
 
-  /// هل يعمل في شفت ليلي (يمتد بعد منتصف الليل)؟
   bool get isOvernight =>
       shiftSystem != ShiftSystem.fixed || endMinutesOfDay <= startMinutesOfDay;
+
+  /// يبحث عن آخر تعيين تقويمي يغطي يوماً معيناً.
+  ShiftAssignment? assignmentForDate(DateTime date) {
+    for (var i = calendarAssignments.length - 1; i >= 0; i--) {
+      final a = calendarAssignments[i];
+      if (a.coversDate(date)) return a;
+    }
+    return null;
+  }
 
   /// يعيد جميع نوافذ الورديات المحددة وفق النظام الحالي.
   List<ShiftWindow> getShifts() {
@@ -296,7 +382,6 @@ class WorkSchedule {
     });
   }
 
-  /// يعيد الورديات المفعّلة للتنبيه فقط.
   List<ShiftWindow> getActiveShifts() {
     final all = getShifts();
     if (shiftSystem == ShiftSystem.fixed) return all;
@@ -314,8 +399,39 @@ class WorkSchedule {
     return valid == 0 || valid >= count;
   }
 
-  /// يعيد الوردية الحالية (بناءً على ساعة الجهاز الآن بدون الهوامش إن أمكن، أو مع الهوامش).
+  ShiftWindow? _shiftByIndex(int index) {
+    final all = getShifts();
+    for (final s in all) {
+      if (s.index == index) return s;
+    }
+    return null;
+  }
+
   ShiftWindow? currentShiftAt(DateTime dateTime, {bool includeBuffers = false}) {
+    final todayAssignment = assignmentForDate(dateTime);
+    if (todayAssignment != null && todayAssignment.isDayOff) {
+      // قد يكون المستخدم ما زال في تكملة شفت ليلي بدأ أمس.
+      final prevDay = dateTime.subtract(const Duration(days: 1));
+      final yestAssign = assignmentForDate(prevDay);
+      if (yestAssign != null && !yestAssign.isDayOff) {
+        final s = _shiftByIndex(yestAssign.shiftIndex);
+        if (s != null &&
+            s.matchesMinutes(
+              nowMinutes: dateTime.hour * 60 + dateTime.minute,
+              bufferBefore: includeBuffers ? bufferMinutesBefore : 0,
+              bufferAfter: includeBuffers ? bufferMinutesAfter : 0,
+              checkFromPreviousDay: true,
+            )) {
+          return s;
+        }
+      }
+      return null;
+    }
+
+    if (todayAssignment != null && !todayAssignment.isDayOff) {
+      return _shiftByIndex(todayAssignment.shiftIndex);
+    }
+
     if (shiftSystem == ShiftSystem.fixed) {
       return isWithinSchedule(dateTime) ? getShifts().first : null;
     }
@@ -325,7 +441,6 @@ class WorkSchedule {
     final ba = includeBuffers ? bufferMinutesAfter : 0;
     final shifts = getShifts();
 
-    // الأولوية لمطابقة اليوم الحالي.
     for (final s in shifts) {
       if (s.matchesMinutes(
         nowMinutes: nowMinutes,
@@ -336,7 +451,6 @@ class WorkSchedule {
         return s;
       }
     }
-    // ثم تكملة وردية أمس الممتدة بعد منتصف الليل.
     for (final s in shifts) {
       if (s.matchesMinutes(
         nowMinutes: nowMinutes,
@@ -350,40 +464,70 @@ class WorkSchedule {
     return null;
   }
 
-  /// يتحقق مما إذا كان الوقت الحالي ضمن نطاق الدوام أو إحدى الورديات المفعّلة + الهوامش.
+  /// يتحقق من مطابقة الوقت الحالي إما مع تعيين التقويم لليوم/الأمس أو الجدول الأسبوعي.
   bool isWithinSchedule(DateTime dateTime) {
-    if (workingDays.isEmpty) return false;
-
     final nowMinutes = dateTime.hour * 60 + dateTime.minute;
-    final todayEnabled = workingDays.contains(dateTime.weekday);
     final prevDay = dateTime.subtract(const Duration(days: 1));
-    final yesterdayEnabled = workingDays.contains(prevDay.weekday);
 
-    final activeShifts = getActiveShifts();
-    for (final shift in activeShifts) {
-      if (todayEnabled &&
-          shift.matchesMinutes(
-            nowMinutes: nowMinutes,
-            bufferBefore: bufferMinutesBefore,
-            bufferAfter: bufferMinutesAfter,
-            checkFromPreviousDay: false,
-          )) {
-        return true;
+    // 1) فحص تعيين التقويم لليوم الحالي.
+    final todayAssign = assignmentForDate(dateTime);
+    if (todayAssign != null) {
+      if (!todayAssign.isDayOff) {
+        final shift = _shiftByIndex(todayAssign.shiftIndex);
+        if (shift != null &&
+            shift.matchesMinutes(
+              nowMinutes: nowMinutes,
+              bufferBefore: bufferMinutesBefore,
+              bufferAfter: bufferMinutesAfter,
+              checkFromPreviousDay: false,
+            )) {
+          return true;
+        }
       }
-      if (yesterdayEnabled &&
-          shift.matchesMinutes(
-            nowMinutes: nowMinutes,
-            bufferBefore: bufferMinutesBefore,
-            bufferAfter: bufferMinutesAfter,
-            checkFromPreviousDay: true,
-          )) {
-        return true;
+    } else if (workingDays.contains(dateTime.weekday)) {
+      for (final shift in getActiveShifts()) {
+        if (shift.matchesMinutes(
+          nowMinutes: nowMinutes,
+          bufferBefore: bufferMinutesBefore,
+          bufferAfter: bufferMinutesAfter,
+          checkFromPreviousDay: false,
+        )) {
+          return true;
+        }
       }
     }
+
+    // 2) فحص تكملة وردية الأمس الممتدة بعد منتصف الليل.
+    final yestAssign = assignmentForDate(prevDay);
+    if (yestAssign != null) {
+      if (!yestAssign.isDayOff) {
+        final shift = _shiftByIndex(yestAssign.shiftIndex);
+        if (shift != null &&
+            shift.matchesMinutes(
+              nowMinutes: nowMinutes,
+              bufferBefore: bufferMinutesBefore,
+              bufferAfter: bufferMinutesAfter,
+              checkFromPreviousDay: true,
+            )) {
+          return true;
+        }
+      }
+    } else if (workingDays.contains(prevDay.weekday)) {
+      for (final shift in getActiveShifts()) {
+        if (shift.matchesMinutes(
+          nowMinutes: nowMinutes,
+          bufferBefore: bufferMinutesBefore,
+          bufferAfter: bufferMinutesAfter,
+          checkFromPreviousDay: true,
+        )) {
+          return true;
+        }
+      }
+    }
+
     return false;
   }
 
-  /// هل الوقت ضمن نافذة تنبيه الحضور أو الانصراف حسب نوع الحدث؟
   bool shouldTrigger(DateTime dateTime, AttendanceEventType eventType) {
     return isWithinSchedule(dateTime);
   }
@@ -400,6 +544,7 @@ class WorkSchedule {
     int? firstShiftStartHour,
     int? firstShiftStartMinute,
     Set<int>? activeShiftIndices,
+    List<ShiftAssignment>? calendarAssignments,
   }) {
     return WorkSchedule(
       workingDays: workingDays ?? this.workingDays,
@@ -414,6 +559,7 @@ class WorkSchedule {
       firstShiftStartMinute:
           firstShiftStartMinute ?? this.firstShiftStartMinute,
       activeShiftIndices: activeShiftIndices ?? this.activeShiftIndices,
+      calendarAssignments: calendarAssignments ?? this.calendarAssignments,
     );
   }
 
@@ -429,6 +575,7 @@ class WorkSchedule {
     'firstShiftStartHour': firstShiftStartHour,
     'firstShiftStartMinute': firstShiftStartMinute,
     'activeShiftIndices': activeShiftIndices.toList()..sort(),
+    'calendarAssignments': calendarAssignments.map((e) => e.toMap()).toList(),
   };
 
   factory WorkSchedule.fromMap(Map<String, dynamic> map) {
@@ -440,6 +587,13 @@ class WorkSchedule {
     final active = activeRaw is List
         ? activeRaw.map((e) => (e as num).toInt()).toSet()
         : const {0, 1, 2};
+    final assignRaw = map['calendarAssignments'];
+    final assignments = assignRaw is List
+        ? assignRaw
+              .whereType<Map<String, dynamic>>()
+              .map(ShiftAssignment.fromMap)
+              .toList()
+        : const <ShiftAssignment>[];
     return WorkSchedule(
       workingDays: days,
       startHour: (map['startHour'] as num?)?.toInt() ?? 8,
@@ -453,10 +607,15 @@ class WorkSchedule {
       firstShiftStartMinute:
           (map['firstShiftStartMinute'] as num?)?.toInt() ?? 0,
       activeShiftIndices: active,
+      calendarAssignments: assignments,
     );
   }
 
   String toSummary({bool isEn = false}) {
+    final calCount = calendarAssignments.length;
+    final calSuffix = calCount > 0
+        ? (isEn ? ' • $calCount range(s)' : ' • $calCount مدى')
+        : '';
     if (shiftSystem == ShiftSystem.threeShifts8h) {
       final anchor = formatHourMinute12(
         firstShiftStartHour,
@@ -464,8 +623,8 @@ class WorkSchedule {
         isEn: isEn,
       );
       return isEn
-          ? '3×8h shifts (from $anchor • ${workingDays.length}d)'
-          : '3 ورديات × 8 س (من $anchor • ${workingDays.length} أيام)';
+          ? '3×8h shifts (from $anchor$calSuffix)'
+          : '3 ورديات × 8 س (من $anchor$calSuffix)';
     }
     if (shiftSystem == ShiftSystem.twoShifts12h) {
       final anchor = formatHourMinute12(
@@ -474,26 +633,28 @@ class WorkSchedule {
         isEn: isEn,
       );
       return isEn
-          ? '2×12h shifts (from $anchor • ${workingDays.length}d)'
-          : 'ورديتان × 12 س (من $anchor • ${workingDays.length} أيام)';
+          ? '2×12h shifts (from $anchor$calSuffix)'
+          : 'ورديتان × 12 س (من $anchor$calSuffix)';
     }
     final start = formatHourMinute12(startHour, startMinute, isEn: isEn);
     final end = formatHourMinute12(endHour, endMinute, isEn: isEn);
     return isEn
-        ? '$start - $end (${workingDays.length} days)'
-        : '$start - $end (${workingDays.length} أيام)';
+        ? '$start - $end (${workingDays.length}d$calSuffix)'
+        : '$start - $end (${workingDays.length} أيام$calSuffix)';
   }
 
   String toSummaryAr() => toSummary(isEn: false);
 }
 
-/// موقع عمل (مقر رئيسي، فرع، موقع عميل...).
+/// موقع عمل (مقر رئيسي، فرع، مصنع...) يدعم الدائرة أو المضلع المخصّص (Polygon Geofence).
 class WorkLocation {
   final String id;
   final String name;
   final double latitude;
   final double longitude;
   final double radiusMeters;
+  final GeofenceShape shape;
+  final List<GeoPoint> polygonPoints;
   final bool isEnabled;
   final bool notifyOnEnter;
   final bool notifyOnExit;
@@ -512,6 +673,8 @@ class WorkLocation {
     required this.latitude,
     required this.longitude,
     this.radiusMeters = 150.0,
+    this.shape = GeofenceShape.circle,
+    this.polygonPoints = const [],
     this.isEnabled = true,
     this.notifyOnEnter = true,
     this.notifyOnExit = true,
@@ -525,6 +688,9 @@ class WorkLocation {
     this.lastTransitionAt,
   });
 
+  bool get isPolygon =>
+      shape == GeofenceShape.polygon && polygonPoints.length >= 3;
+
   WorkSchedule effectiveSchedule(WorkSchedule globalSchedule) =>
       customSchedule ?? globalSchedule;
 
@@ -537,6 +703,8 @@ class WorkLocation {
     double? latitude,
     double? longitude,
     double? radiusMeters,
+    GeofenceShape? shape,
+    List<GeoPoint>? polygonPoints,
     bool? isEnabled,
     bool? notifyOnEnter,
     bool? notifyOnExit,
@@ -556,6 +724,8 @@ class WorkLocation {
       latitude: latitude ?? this.latitude,
       longitude: longitude ?? this.longitude,
       radiusMeters: radiusMeters ?? this.radiusMeters,
+      shape: shape ?? this.shape,
+      polygonPoints: polygonPoints ?? this.polygonPoints,
       isEnabled: isEnabled ?? this.isEnabled,
       notifyOnEnter: notifyOnEnter ?? this.notifyOnEnter,
       notifyOnExit: notifyOnExit ?? this.notifyOnExit,
@@ -579,6 +749,8 @@ class WorkLocation {
     'latitude': latitude,
     'longitude': longitude,
     'radiusMeters': radiusMeters,
+    'shape': shape.toJson(),
+    'polygonPoints': polygonPoints.map((p) => p.toMap()).toList(),
     'isEnabled': isEnabled,
     'notifyOnEnter': notifyOnEnter,
     'notifyOnExit': notifyOnExit,
@@ -593,12 +765,18 @@ class WorkLocation {
   };
 
   factory WorkLocation.fromMap(Map<String, dynamic> map) {
+    final polyRaw = map['polygonPoints'];
+    final poly = polyRaw is List
+        ? polyRaw.whereType<Map<String, dynamic>>().map(GeoPoint.fromMap).toList()
+        : const <GeoPoint>[];
     return WorkLocation(
       id: map['id'] as String? ?? '',
       name: map['name'] as String? ?? 'موقع عمل',
       latitude: (map['latitude'] as num?)?.toDouble() ?? 30.0444,
       longitude: (map['longitude'] as num?)?.toDouble() ?? 31.2357,
       radiusMeters: (map['radiusMeters'] as num?)?.toDouble() ?? 150.0,
+      shape: GeofenceShapeX.fromJson(map['shape'] as String?),
+      polygonPoints: poly,
       isEnabled: map['isEnabled'] as bool? ?? true,
       notifyOnEnter: map['notifyOnEnter'] as bool? ?? true,
       notifyOnExit: map['notifyOnExit'] as bool? ?? true,
@@ -784,8 +962,6 @@ class AppSettings {
   final bool enableVibration;
   final bool darkMode;
   final bool useSystemTheme;
-
-  /// `'ar'` أو `'en'` أو `'system'`.
   final String languageCode;
 
   const AppSettings({

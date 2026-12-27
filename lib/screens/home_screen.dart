@@ -827,12 +827,24 @@ class _LocationLiveTile extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          s.radiusAndDistance(
-                            location.radiusMeters.round(),
-                            distanceMeters != null
-                                ? formatDistance(distanceMeters!, isEn: isEn)
-                                : null,
-                          ),
+                          location.isPolygon
+                              ? (isEn
+                                    ? 'Polygon (${location.polygonPoints.length} pts)'
+                                    : 'مضلع (${location.polygonPoints.length} نقاط)') +
+                                    (distanceMeters != null
+                                        ? (isEn
+                                              ? ' • Border: ${formatDistance(distanceMeters!, isEn: true)}'
+                                              : ' • للحدود: ${formatDistance(distanceMeters!, isEn: false)}')
+                                        : '')
+                              : s.radiusAndDistance(
+                                  location.radiusMeters.round(),
+                                  distanceMeters != null
+                                      ? formatDistance(
+                                          distanceMeters!,
+                                          isEn: isEn,
+                                        )
+                                      : null,
+                                ),
                           style: TextStyle(
                             fontSize: 12.5,
                             color: Theme.of(

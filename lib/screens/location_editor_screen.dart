@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../l10n/app_strings.dart';
 import '../models/models.dart';
 import '../services/app_controller.dart';
+import '../services/geofence_engine.dart';
 import '../theme/app_theme.dart';
 import '../widgets/shift_schedule_editor.dart';
 
@@ -29,6 +30,8 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
 
   late LatLng _selectedPoint;
   late double _radiusMeters;
+  late GeofenceShape _shape;
+  late List<LatLng> _polygonPoints;
   late bool _notifyOnEnter;
   late bool _notifyOnExit;
   late AlertMode _enterAlertMode;
@@ -67,6 +70,12 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
 
     _radiusMeters =
         existing?.radiusMeters ?? controller.settings.defaultRadiusMeters;
+    _shape = existing?.shape ?? GeofenceShape.circle;
+    _polygonPoints = existing != null
+        ? existing.polygonPoints
+              .map((p) => LatLng(p.latitude, p.longitude))
+              .toList()
+        : <LatLng>[];
     _notifyOnEnter = existing?.notifyOnEnter ?? true;
     _notifyOnExit = existing?.notifyOnExit ?? true;
     _enterAlertMode = existing?.enterAlertMode ?? AlertMode.repeatingAlarm;
@@ -99,6 +108,25 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
     }
   }
 
+  void _onMapTap(LatLng point) {
+    if (_shape == GeofenceShape.polygon) {
+      setState(() => _polygonPoints = [..._polygonPoints, point]);
+    } else {
+      _updatePoint(point);
+    }
+  }
+
+  void _undoPolygonPoint() {
+    if (_polygonPoints.isEmpty) return;
+    setState(
+      () => _polygonPoints = _polygonPoints.sublist(0, _polygonPoints.length - 1),
+    );
+  }
+
+  void _clearPolygonPoints() {
+    setState(() => _polygonPoints = []);
+  }
+
   double _zoomForRadius(double radius) {
     if (radius <= 100) return 17.0;
     if (radius <= 200) return 16.0;
@@ -107,7 +135,7 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
     return 13.7;
   }
 
-  Future<void> _useCurrentGps() async {
+  Future<void> _useCurrentGps({bool addAsPolygonVertex = false}) async {
     final s = AppStrings.of(context);
     setState(() => _locating = true);
     final pos = await context.read<AppController>().fetchCurrentPosition();
@@ -115,7 +143,13 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
     setState(() => _locating = false);
 
     if (pos != null) {
-      _updatePoint(LatLng(pos.latitude, pos.longitude), moveMap: true);
+      final point = LatLng(pos.latitude, pos.longitude);
+      if (addAsPolygonVertex && _shape == GeofenceShape.polygon) {
+        setState(() => _polygonPoints = [..._polygonPoints, point]);
+        _mapController.move(point, 17.0);
+      } else {
+        _updatePoint(point, moveMap: true);
+      }
     } else {
       ScaffoldMessenger.of(
         context,
@@ -138,20 +172,57 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
       ).showSnackBar(SnackBar(content: Text(s.invalidCoords)));
       return;
     }
-    _updatePoint(LatLng(lat, lng), moveMap: true);
+    final pt = LatLng(lat, lng);
+    if (_shape == GeofenceShape.polygon) {
+      setState(() => _polygonPoints = [..._polygonPoints, pt]);
+      _mapController.move(pt, 17.0);
+    } else {
+      _updatePoint(pt, moveMap: true);
+    }
   }
 
   Future<void> _save() async {
     final s = AppStrings.of(context);
+    final isEn = s.isEn;
     if (!(_formKey.currentState?.validate() ?? false)) return;
+
+    if (_shape == GeofenceShape.polygon && _polygonPoints.length < 3) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isEn
+                ? 'Please tap at least 3 points on the map to outline the geofence area.'
+                : 'من فضلك حدد 3 نقاط على الأقل على الخريطة لرسم حدود موقع العمل.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final geoPoints = _polygonPoints
+        .map((p) => GeoPoint(latitude: p.latitude, longitude: p.longitude))
+        .toList();
+
+    var centerLat = _selectedPoint.latitude;
+    var centerLng = _selectedPoint.longitude;
+    var savedRadius = _radiusMeters;
+
+    if (_shape == GeofenceShape.polygon) {
+      final bounds = GeofenceEngine.boundingCircle(geoPoints);
+      centerLat = bounds.latitude;
+      centerLng = bounds.longitude;
+      savedRadius = bounds.radiusMeters;
+    }
 
     final existing = widget.existing;
     final location = WorkLocation(
       id: existing?.id ?? const Uuid().v4(),
       name: _nameCtrl.text.trim(),
-      latitude: _selectedPoint.latitude,
-      longitude: _selectedPoint.longitude,
-      radiusMeters: _radiusMeters,
+      latitude: centerLat,
+      longitude: centerLng,
+      radiusMeters: savedRadius,
+      shape: _shape,
+      polygonPoints: _shape == GeofenceShape.polygon ? geoPoints : const [],
       isEnabled: existing?.isEnabled ?? true,
       notifyOnEnter: _notifyOnEnter,
       notifyOnExit: _notifyOnExit,
@@ -173,7 +244,14 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          s.locationSavedSnack(location.name, location.radiusMeters.round()),
+          _shape == GeofenceShape.polygon
+              ? (isEn
+                    ? 'Saved "${location.name}" as polygon geofence (${geoPoints.length} points) ✓'
+                    : 'تم حفظ «${location.name}» بسياج جغرافي مضلع (${geoPoints.length} نقاط) ✓')
+              : s.locationSavedSnack(
+                  location.name,
+                  location.radiusMeters.round(),
+                ),
         ),
       ),
     );
@@ -184,9 +262,17 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
     final s = AppStrings.of(context);
     final isEn = s.isEn;
     final isEditing = widget.existing != null;
+    final isPolygon = _shape == GeofenceShape.polygon;
     final needsRepeatConfig =
         (_notifyOnEnter && _enterAlertMode == AlertMode.repeatingAlarm) ||
         (_notifyOnExit && _exitAlertMode == AlertMode.repeatingAlarm);
+
+    final geoPoints = _polygonPoints
+        .map((p) => GeoPoint(latitude: p.latitude, longitude: p.longitude))
+        .toList();
+    final polyArea = isPolygon
+        ? GeofenceEngine.polygonAreaSquareMeters(geoPoints)
+        : 0.0;
 
     return Scaffold(
       appBar: AppBar(
@@ -213,6 +299,49 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
             ),
             const SizedBox(height: 14),
 
+            // --- اختيار شكل السياج الجغرافي (دائرة أو مضلع محدد بالخريطة) ---
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isEn ? 'Geofence Shape' : 'طريقة تحديد نطاق العمل (Geofence)',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<GeofenceShape>(
+                        segments: [
+                          ButtonSegment(
+                            value: GeofenceShape.circle,
+                            icon: const Icon(Icons.radio_button_unchecked_rounded),
+                            label: Text(isEn ? 'Circle' : 'دائرة'),
+                          ),
+                          ButtonSegment(
+                            value: GeofenceShape.polygon,
+                            icon: const Icon(Icons.polyline_rounded),
+                            label: Text(
+                              isEn ? 'Outline Area' : 'تحديد الحدود (مضلع)',
+                            ),
+                          ),
+                        ],
+                        selected: {_shape},
+                        onSelectionChanged: (sel) =>
+                            setState(() => _shape = sel.first),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
             // --- الخريطة التفاعلية ---
             Card(
               clipBehavior: Clip.antiAlias,
@@ -220,15 +349,19 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   SizedBox(
-                    height: 290,
+                    height: 310,
                     child: Stack(
                       children: [
                         FlutterMap(
                           mapController: _mapController,
                           options: MapOptions(
-                            initialCenter: _selectedPoint,
-                            initialZoom: _zoomForRadius(_radiusMeters),
-                            onTap: (_, point) => _updatePoint(point),
+                            initialCenter: _polygonPoints.isNotEmpty
+                                ? _polygonPoints.first
+                                : _selectedPoint,
+                            initialZoom: isPolygon
+                                ? 16.5
+                                : _zoomForRadius(_radiusMeters),
+                            onTap: (_, point) => _onMapTap(point),
                           ),
                           children: [
                             TileLayer(
@@ -237,33 +370,89 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
                               userAgentPackageName:
                                   'com.basma.reminder.basma_reminder',
                             ),
-                            CircleLayer(
-                              circles: [
-                                CircleMarker(
-                                  point: _selectedPoint,
-                                  radius: _radiusMeters,
-                                  useRadiusInMeter: true,
-                                  color: AppColors.primary.withValues(
-                                    alpha: 0.22,
+                            if (!isPolygon)
+                              CircleLayer(
+                                circles: [
+                                  CircleMarker(
+                                    point: _selectedPoint,
+                                    radius: _radiusMeters,
+                                    useRadiusInMeter: true,
+                                    color: AppColors.primary.withValues(
+                                      alpha: 0.22,
+                                    ),
+                                    borderColor: AppColors.primary,
+                                    borderStrokeWidth: 2.5,
                                   ),
-                                  borderColor: AppColors.primary,
-                                  borderStrokeWidth: 2.5,
-                                ),
-                              ],
-                            ),
+                                ],
+                              ),
+                            if (isPolygon && _polygonPoints.length >= 2)
+                              PolygonLayer(
+                                polygons: [
+                                  Polygon(
+                                    points: _polygonPoints,
+                                    color: AppColors.primary.withValues(
+                                      alpha: 0.24,
+                                    ),
+                                    borderColor: AppColors.primary,
+                                    borderStrokeWidth: 3.0,
+                                  ),
+                                ],
+                              ),
+                            if (isPolygon && _polygonPoints.length == 2)
+                              PolylineLayer(
+                                polylines: [
+                                  Polyline(
+                                    points: _polygonPoints,
+                                    color: AppColors.primary,
+                                    strokeWidth: 3.0,
+                                  ),
+                                ],
+                              ),
                             MarkerLayer(
-                              markers: [
-                                Marker(
-                                  point: _selectedPoint,
-                                  width: 44,
-                                  height: 44,
-                                  child: const Icon(
-                                    Icons.location_pin,
-                                    color: AppColors.danger,
-                                    size: 42,
-                                  ),
-                                ),
-                              ],
+                              markers: isPolygon
+                                  ? [
+                                      for (
+                                        var i = 0;
+                                        i < _polygonPoints.length;
+                                        i++
+                                      )
+                                        Marker(
+                                          point: _polygonPoints[i],
+                                          width: 30,
+                                          height: 30,
+                                          child: Container(
+                                            decoration: BoxDecoration(
+                                              color: AppColors.danger,
+                                              shape: BoxShape.circle,
+                                              border: Border.all(
+                                                color: Colors.white,
+                                                width: 2,
+                                              ),
+                                            ),
+                                            alignment: Alignment.center,
+                                            child: Text(
+                                              '${i + 1}',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ]
+                                  : [
+                                      Marker(
+                                        point: _selectedPoint,
+                                        width: 44,
+                                        height: 44,
+                                        child: const Icon(
+                                          Icons.location_pin,
+                                          color: AppColors.danger,
+                                          size: 42,
+                                        ),
+                                      ),
+                                    ],
                             ),
                           ],
                         ),
@@ -276,11 +465,15 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
                               vertical: 5,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.68),
+                              color: Colors.black.withValues(alpha: 0.72),
                               borderRadius: BorderRadius.circular(14),
                             ),
                             child: Text(
-                              s.tapMapHint,
+                              isPolygon
+                                  ? (isEn
+                                        ? 'Tap corners to outline area (${_polygonPoints.length} pts)'
+                                        : 'اضغط على زوايا المكان لرسم الحدود (${_polygonPoints.length} نقاط)')
+                                  : s.tapMapHint,
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 11.5,
@@ -293,7 +486,11 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
                           left: 12,
                           child: FloatingActionButton.small(
                             heroTag: 'gps_btn',
-                            onPressed: _locating ? null : _useCurrentGps,
+                            onPressed: _locating
+                                ? null
+                                : () => _useCurrentGps(
+                                    addAsPolygonVertex: false,
+                                  ),
                             tooltip: s.currentGpsBtn,
                             child: _locating
                                 ? const SizedBox(
@@ -314,76 +511,153 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '${s.coordsLabel}: ${_selectedPoint.latitude.toStringAsFixed(5)}, ${_selectedPoint.longitude.toStringAsFixed(5)}',
-                                style: const TextStyle(fontSize: 12),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            TextButton(
-                              onPressed: () => setState(
-                                () => _showManualCoords = !_showManualCoords,
-                              ),
-                              child: Text(
-                                _showManualCoords
-                                    ? s.hideManualCoords
-                                    : s.showManualCoords,
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_showManualCoords) ...[
-                          const SizedBox(height: 6),
+                        if (isPolygon) ...[
                           Row(
                             children: [
                               Expanded(
-                                child: TextField(
-                                  controller: _latCtrl,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                        signed: true,
-                                      ),
-                                  decoration: InputDecoration(
-                                    labelText: s.latLabel,
+                                child: Text(
+                                  _polygonPoints.length >= 3
+                                      ? (isEn
+                                            ? '${_polygonPoints.length} points • Area ≈ ${polyArea.round()} m²'
+                                            : '${_polygonPoints.length} نقاط • المساحة ≈ ${polyArea.round()} م²')
+                                      : (isEn
+                                            ? 'Add at least 3 points (${_polygonPoints.length}/3)'
+                                            : 'أضف 3 نقاط على الأقل (${_polygonPoints.length}/3)'),
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.primary,
                                   ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(0, 40),
+                                  ),
+                                  onPressed: _polygonPoints.isEmpty
+                                      ? null
+                                      : _undoPolygonPoint,
+                                  icon: const Icon(Icons.undo_rounded, size: 18),
+                                  label: Text(isEn ? 'Undo' : 'تراجع'),
                                 ),
                               ),
                               const SizedBox(width: 8),
                               Expanded(
-                                child: TextField(
-                                  controller: _lngCtrl,
-                                  keyboardType:
-                                      const TextInputType.numberWithOptions(
-                                        decimal: true,
-                                        signed: true,
-                                      ),
-                                  decoration: InputDecoration(
-                                    labelText: s.lngLabel,
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(0, 40),
+                                    foregroundColor: AppColors.danger,
                                   ),
+                                  onPressed: _polygonPoints.isEmpty
+                                      ? null
+                                      : _clearPolygonPoints,
+                                  icon: const Icon(
+                                    Icons.clear_all_rounded,
+                                    size: 18,
+                                  ),
+                                  label: Text(isEn ? 'Clear' : 'مسح'),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              IconButton.filled(
-                                onPressed: _applyManualCoords,
-                                icon: const Icon(Icons.check_rounded),
                               ),
                             ],
                           ),
-                        ],
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          width: double.infinity,
-                          child: OutlinedButton.icon(
-                            onPressed: _locating ? null : _useCurrentGps,
-                            icon: const Icon(Icons.gps_fixed_rounded),
-                            label: Text(s.currentGpsBtn),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.tonalIcon(
+                              onPressed: _locating
+                                  ? null
+                                  : () => _useCurrentGps(
+                                      addAsPolygonVertex: true,
+                                    ),
+                              icon: const Icon(
+                                Icons.add_location_alt_rounded,
+                                size: 18,
+                              ),
+                              label: Text(
+                                isEn
+                                    ? 'Add Current GPS Point as Corner'
+                                    : 'إضافة موقعي الحالي كزاوية',
+                              ),
+                            ),
                           ),
-                        ),
+                        ] else ...[
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${s.coordsLabel}: ${_selectedPoint.latitude.toStringAsFixed(5)}, ${_selectedPoint.longitude.toStringAsFixed(5)}',
+                                  style: const TextStyle(fontSize: 12),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () => setState(
+                                  () => _showManualCoords = !_showManualCoords,
+                                ),
+                                child: Text(
+                                  _showManualCoords
+                                      ? s.hideManualCoords
+                                      : s.showManualCoords,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (_showManualCoords) ...[
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _latCtrl,
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                          decimal: true,
+                                          signed: true,
+                                        ),
+                                    decoration: InputDecoration(
+                                      labelText: s.latLabel,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _lngCtrl,
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                          decimal: true,
+                                          signed: true,
+                                        ),
+                                    decoration: InputDecoration(
+                                      labelText: s.lngLabel,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                IconButton.filled(
+                                  onPressed: _applyManualCoords,
+                                  icon: const Icon(Icons.check_rounded),
+                                ),
+                              ],
+                            ),
+                          ],
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              onPressed: _locating ? null : _useCurrentGps,
+                              icon: const Icon(Icons.gps_fixed_rounded),
+                              label: Text(s.currentGpsBtn),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -391,74 +665,75 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
               ),
             ),
 
-            const SizedBox(height: 16),
-
-            // --- نصف القطر ---
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          s.radiusSectionTitle,
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.primarySoft,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            s.metersUnit(_radiusMeters.round()),
+            if (!isPolygon) ...[
+              const SizedBox(height: 16),
+              // --- نصف القطر (لوضع الدائرة) ---
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            s.radiusSectionTitle,
                             style: const TextStyle(
-                              color: AppColors.primaryDark,
-                              fontWeight: FontWeight.w800,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                    Slider(
-                      value: _radiusMeters,
-                      min: 50,
-                      max: 1000,
-                      divisions: 19,
-                      label: s.metersShort(_radiusMeters.round()),
-                      onChanged: (v) => setState(() => _radiusMeters = v),
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: _radiusPresets.map((preset) {
-                        final selected = (_radiusMeters - preset).abs() < 1;
-                        return ChoiceChip(
-                          label: Text(s.metersShort(preset.round())),
-                          selected: selected,
-                          onSelected: (_) {
-                            setState(() => _radiusMeters = preset);
-                            _mapController.move(
-                              _selectedPoint,
-                              _zoomForRadius(preset),
-                            );
-                          },
-                        );
-                      }).toList(),
-                    ),
-                  ],
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.primarySoft,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              s.metersUnit(_radiusMeters.round()),
+                              style: const TextStyle(
+                                color: AppColors.primaryDark,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Slider(
+                        value: _radiusMeters,
+                        min: 50,
+                        max: 1000,
+                        divisions: 19,
+                        label: s.metersShort(_radiusMeters.round()),
+                        onChanged: (v) => setState(() => _radiusMeters = v),
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: _radiusPresets.map((preset) {
+                          final selected = (_radiusMeters - preset).abs() < 1;
+                          return ChoiceChip(
+                            label: Text(s.metersShort(preset.round())),
+                            selected: selected,
+                            onSelected: (_) {
+                              setState(() => _radiusMeters = preset);
+                              _mapController.move(
+                                _selectedPoint,
+                                _zoomForRadius(preset),
+                              );
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
+            ],
 
             const SizedBox(height: 16),
 
@@ -579,7 +854,7 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
 
             const SizedBox(height: 16),
 
-            // --- جدول الدوام والورديات ---
+            // --- جدول الدوام والورديات والتقويم ---
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(14),

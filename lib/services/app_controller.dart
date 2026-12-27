@@ -320,11 +320,10 @@ class AppController extends ChangeNotifier {
   double? distanceTo(WorkLocation loc) {
     final pos = _currentPosition;
     if (pos == null) return null;
-    return GeofenceEngine.distanceMeters(
-      lat1: pos.latitude,
-      lon1: pos.longitude,
-      lat2: loc.latitude,
-      lon2: loc.longitude,
+    return GeofenceEngine.distanceToLocation(
+      location: loc,
+      latitude: pos.latitude,
+      longitude: pos.longitude,
     );
   }
 
