@@ -1,0 +1,860 @@
+import 'dart:convert';
+import '../utils/formatters.dart';
+
+/// نوع التنبيه المطلوب عند الوصول أو المغادرة.
+enum AlertMode {
+  /// إشعار عادي لمرة واحدة بصوت واهتزاز.
+  notification,
+
+  /// منبه قوي متكرر كل عدة دقائق حتى يؤكد المستخدم البصمة.
+  repeatingAlarm,
+}
+
+extension AlertModeX on AlertMode {
+  String get labelAr => switch (this) {
+    AlertMode.notification => 'إشعار عادي',
+    AlertMode.repeatingAlarm => 'منبه متكرر',
+  };
+
+  String get descriptionAr => switch (this) {
+    AlertMode.notification => 'إشعار واحد مع صوت واهتزاز',
+    AlertMode.repeatingAlarm => 'يتكرر تلقائياً حتى تضغط «تمت البصمة»',
+  };
+
+  String toJson() => name;
+
+  static AlertMode fromJson(String? value) {
+    return AlertMode.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => AlertMode.notification,
+    );
+  }
+}
+
+/// نظام العمل (ثابت / 3 ورديات × 8 ساعات / ورديتان × 12 ساعة).
+enum ShiftSystem {
+  /// دوام ثابت (ساعة بداية ونهاية محددة).
+  fixed,
+
+  /// نظام 8 ساعات — 3 ورديات (صباحية / مسائية / ليلية).
+  threeShifts8h,
+
+  /// نظام 12 ساعة — ورديتان (نهارية / ليلية).
+  twoShifts12h,
+}
+
+extension ShiftSystemX on ShiftSystem {
+  int get shiftCount => switch (this) {
+    ShiftSystem.fixed => 1,
+    ShiftSystem.threeShifts8h => 3,
+    ShiftSystem.twoShifts12h => 2,
+  };
+
+  int get shiftHours => switch (this) {
+    ShiftSystem.fixed => 0,
+    ShiftSystem.threeShifts8h => 8,
+    ShiftSystem.twoShifts12h => 12,
+  };
+
+  String label({bool isEn = false}) => switch (this) {
+    ShiftSystem.fixed => isEn ? 'Fixed Hours' : 'دوام ثابت',
+    ShiftSystem.threeShifts8h => isEn ? '3 Shifts (8h)' : '3 ورديات (8 س)',
+    ShiftSystem.twoShifts12h => isEn ? '2 Shifts (12h)' : 'ورديتان (12 س)',
+  };
+
+  String toJson() => name;
+
+  static ShiftSystem fromJson(String? value) {
+    return ShiftSystem.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => ShiftSystem.fixed,
+    );
+  }
+}
+
+/// نافذة وردية واحدة محسوبة بدقة.
+class ShiftWindow {
+  final int index;
+  final int startMinutesOfDay; // 0..1439
+  final int durationMinutes; // e.g. 480 or 720
+  final ShiftSystem system;
+
+  const ShiftWindow({
+    required this.index,
+    required this.startMinutesOfDay,
+    required this.durationMinutes,
+    required this.system,
+  });
+
+  int get startHour => (startMinutesOfDay ~/ 60) % 24;
+  int get startMinute => startMinutesOfDay % 60;
+
+  int get endMinutesTotal => startMinutesOfDay + durationMinutes;
+  int get endHour => (endMinutesTotal ~/ 60) % 24;
+  int get endMinute => endMinutesTotal % 60;
+
+  bool get crossesMidnight => endMinutesTotal > 1440;
+
+  String shortName({bool isEn = false}) {
+    if (system == ShiftSystem.fixed) {
+      return isEn ? 'Fixed' : 'دوام ثابت';
+    }
+    if (system == ShiftSystem.twoShifts12h) {
+      return index == 0 ? (isEn ? 'Day' : 'نهارية') : (isEn ? 'Night' : 'ليلية');
+    }
+    return switch (index) {
+      0 => isEn ? 'Morning' : 'صباحية',
+      1 => isEn ? 'Evening' : 'مسائية',
+      _ => isEn ? 'Night' : 'ليلية',
+    };
+  }
+
+  String timeRange({bool isEn = false}) {
+    final s = formatHourMinute12(startHour, startMinute, isEn: isEn);
+    final e = formatHourMinute12(endHour, endMinute, isEn: isEn);
+    return '$s - $e';
+  }
+
+  bool matchesMinutes({
+    required int nowMinutes,
+    required int bufferBefore,
+    required int bufferAfter,
+    required bool checkFromPreviousDay,
+  }) {
+    final windowStart = startMinutesOfDay - bufferBefore;
+    final windowEnd = endMinutesTotal + bufferAfter;
+
+    if (!checkFromPreviousDay) {
+      return nowMinutes >= windowStart && nowMinutes <= windowEnd;
+    }
+    // فحص تكملة الوردية التي بدأت أمس وامتدت بعد منتصف الليل.
+    if (windowEnd <= 1440) return false;
+    return (nowMinutes + 1440) <= windowEnd;
+  }
+}
+
+/// نوع الحدث في السجل.
+enum AttendanceEventType { enter, exit }
+
+extension AttendanceEventTypeX on AttendanceEventType {
+  String get labelAr => switch (this) {
+    AttendanceEventType.enter => 'وصول (حضور)',
+    AttendanceEventType.exit => 'مغادرة (انصراف)',
+  };
+
+  String get shortLabelAr => switch (this) {
+    AttendanceEventType.enter => 'حضور',
+    AttendanceEventType.exit => 'انصراف',
+  };
+
+  String shortLabel({bool isEn = false}) => switch (this) {
+    AttendanceEventType.enter => isEn ? 'Check-in' : 'حضور',
+    AttendanceEventType.exit => isEn ? 'Check-out' : 'انصراف',
+  };
+
+  String actionPrompt({bool isEn = false}) => switch (this) {
+    AttendanceEventType.enter =>
+      isEn ? "Don't forget to punch in" : 'لا تنسَ بصمة الحضور',
+    AttendanceEventType.exit =>
+      isEn ? "Don't forget to punch out" : 'لا تنسَ بصمة الانصراف',
+  };
+
+  String get actionPromptAr => actionPrompt(isEn: false);
+
+  String toJson() => name;
+
+  static AttendanceEventType fromJson(String? value) {
+    return AttendanceEventType.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => AttendanceEventType.enter,
+    );
+  }
+}
+
+/// حالة سجل البصمة.
+enum AttendanceStatus { pending, confirmed, dismissed }
+
+extension AttendanceStatusX on AttendanceStatus {
+  String get labelAr => switch (this) {
+    AttendanceStatus.pending => 'بانتظار التأكيد',
+    AttendanceStatus.confirmed => 'تمت البصمة',
+    AttendanceStatus.dismissed => 'تم التجاهل',
+  };
+
+  String label({bool isEn = false}) => switch (this) {
+    AttendanceStatus.pending => isEn ? 'Pending' : 'بانتظار التأكيد',
+    AttendanceStatus.confirmed => isEn ? 'Confirmed' : 'تمت البصمة',
+    AttendanceStatus.dismissed => isEn ? 'Dismissed' : 'تم التجاهل',
+  };
+
+  String toJson() => name;
+
+  static AttendanceStatus fromJson(String? value) {
+    return AttendanceStatus.values.firstWhere(
+      (e) => e.name == value,
+      orElse: () => AttendanceStatus.pending,
+    );
+  }
+}
+
+/// جدول أيام وساعات العمل والورديات (يدعم الدوام الثابت و3 ورديات × 8 س وورديتان × 12 س).
+class WorkSchedule {
+  /// أيام العمل بنظام ISO: 1=الإثنين .. 7=الأحد.
+  /// الافتراضي لمصر: الأحد إلى الخميس (7, 1, 2, 3, 4).
+  final Set<int> workingDays;
+  final int startHour;
+  final int startMinute;
+  final int endHour;
+  final int endMinute;
+
+  /// مهلة قبل بدء الدوام/الوردية (بالدقائق) لبدء قبول تنبيهات الوصول.
+  final int bufferMinutesBefore;
+
+  /// مهلة بعد انتهاء الدوام/الوردية (بالدقائق) لاستمرار قبول تنبيهات المغادرة.
+  final int bufferMinutesAfter;
+
+  /// نظام الورديات.
+  final ShiftSystem shiftSystem;
+
+  /// وقت بداية الوردية الأولى (يُشتق منه باقي الورديات تلقائياً).
+  final int firstShiftStartHour;
+  final int firstShiftStartMinute;
+
+  /// أرقام الورديات المفعّلة (0..2 للـ 3 ورديات، أو 0..1 للورديتين).
+  /// فارغة أو كاملة = كل الورديات (مثالي للعمل بنظام التدوير).
+  final Set<int> activeShiftIndices;
+
+  const WorkSchedule({
+    required this.workingDays,
+    required this.startHour,
+    required this.startMinute,
+    required this.endHour,
+    required this.endMinute,
+    this.bufferMinutesBefore = 60,
+    this.bufferMinutesAfter = 90,
+    this.shiftSystem = ShiftSystem.fixed,
+    this.firstShiftStartHour = 7,
+    this.firstShiftStartMinute = 0,
+    this.activeShiftIndices = const {0, 1, 2},
+  });
+
+  factory WorkSchedule.egyptDefault() => const WorkSchedule(
+    workingDays: {
+      DateTime.sunday,
+      DateTime.monday,
+      DateTime.tuesday,
+      DateTime.wednesday,
+      DateTime.thursday,
+    },
+    startHour: 8,
+    startMinute: 0,
+    endHour: 17,
+    endMinute: 0,
+    bufferMinutesBefore: 60,
+    bufferMinutesAfter: 90,
+    shiftSystem: ShiftSystem.fixed,
+    firstShiftStartHour: 7,
+    firstShiftStartMinute: 0,
+    activeShiftIndices: {0, 1, 2},
+  );
+
+  int get startMinutesOfDay => startHour * 60 + startMinute;
+  int get endMinutesOfDay => endHour * 60 + endMinute;
+
+  /// هل يعمل في شفت ليلي (يمتد بعد منتصف الليل)؟
+  bool get isOvernight =>
+      shiftSystem != ShiftSystem.fixed || endMinutesOfDay <= startMinutesOfDay;
+
+  /// يعيد جميع نوافذ الورديات المحددة وفق النظام الحالي.
+  List<ShiftWindow> getShifts() {
+    if (shiftSystem == ShiftSystem.fixed) {
+      final rawDuration = endMinutesOfDay > startMinutesOfDay
+          ? endMinutesOfDay - startMinutesOfDay
+          : (1440 - startMinutesOfDay) + endMinutesOfDay;
+      return [
+        ShiftWindow(
+          index: 0,
+          startMinutesOfDay: startMinutesOfDay,
+          durationMinutes: rawDuration,
+          system: ShiftSystem.fixed,
+        ),
+      ];
+    }
+
+    final count = shiftSystem.shiftCount;
+    final duration = shiftSystem.shiftHours * 60;
+    final anchor = (firstShiftStartHour * 60 + firstShiftStartMinute) % 1440;
+
+    return List.generate(count, (i) {
+      final start = (anchor + i * duration) % 1440;
+      return ShiftWindow(
+        index: i,
+        startMinutesOfDay: start,
+        durationMinutes: duration,
+        system: shiftSystem,
+      );
+    });
+  }
+
+  /// يعيد الورديات المفعّلة للتنبيه فقط.
+  List<ShiftWindow> getActiveShifts() {
+    final all = getShifts();
+    if (shiftSystem == ShiftSystem.fixed) return all;
+    final validSelected = activeShiftIndices
+        .where((i) => i >= 0 && i < all.length)
+        .toSet();
+    if (validSelected.isEmpty) return all;
+    return all.where((s) => validSelected.contains(s.index)).toList();
+  }
+
+  bool get allShiftsSelected {
+    if (shiftSystem == ShiftSystem.fixed) return true;
+    final count = shiftSystem.shiftCount;
+    final valid = activeShiftIndices.where((i) => i >= 0 && i < count).length;
+    return valid == 0 || valid >= count;
+  }
+
+  /// يعيد الوردية الحالية (بناءً على ساعة الجهاز الآن بدون الهوامش إن أمكن، أو مع الهوامش).
+  ShiftWindow? currentShiftAt(DateTime dateTime, {bool includeBuffers = false}) {
+    if (shiftSystem == ShiftSystem.fixed) {
+      return isWithinSchedule(dateTime) ? getShifts().first : null;
+    }
+
+    final nowMinutes = dateTime.hour * 60 + dateTime.minute;
+    final bb = includeBuffers ? bufferMinutesBefore : 0;
+    final ba = includeBuffers ? bufferMinutesAfter : 0;
+    final shifts = getShifts();
+
+    // الأولوية لمطابقة اليوم الحالي.
+    for (final s in shifts) {
+      if (s.matchesMinutes(
+        nowMinutes: nowMinutes,
+        bufferBefore: bb,
+        bufferAfter: ba,
+        checkFromPreviousDay: false,
+      )) {
+        return s;
+      }
+    }
+    // ثم تكملة وردية أمس الممتدة بعد منتصف الليل.
+    for (final s in shifts) {
+      if (s.matchesMinutes(
+        nowMinutes: nowMinutes,
+        bufferBefore: bb,
+        bufferAfter: ba,
+        checkFromPreviousDay: true,
+      )) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  /// يتحقق مما إذا كان الوقت الحالي ضمن نطاق الدوام أو إحدى الورديات المفعّلة + الهوامش.
+  bool isWithinSchedule(DateTime dateTime) {
+    if (workingDays.isEmpty) return false;
+
+    final nowMinutes = dateTime.hour * 60 + dateTime.minute;
+    final todayEnabled = workingDays.contains(dateTime.weekday);
+    final prevDay = dateTime.subtract(const Duration(days: 1));
+    final yesterdayEnabled = workingDays.contains(prevDay.weekday);
+
+    final activeShifts = getActiveShifts();
+    for (final shift in activeShifts) {
+      if (todayEnabled &&
+          shift.matchesMinutes(
+            nowMinutes: nowMinutes,
+            bufferBefore: bufferMinutesBefore,
+            bufferAfter: bufferMinutesAfter,
+            checkFromPreviousDay: false,
+          )) {
+        return true;
+      }
+      if (yesterdayEnabled &&
+          shift.matchesMinutes(
+            nowMinutes: nowMinutes,
+            bufferBefore: bufferMinutesBefore,
+            bufferAfter: bufferMinutesAfter,
+            checkFromPreviousDay: true,
+          )) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// هل الوقت ضمن نافذة تنبيه الحضور أو الانصراف حسب نوع الحدث؟
+  bool shouldTrigger(DateTime dateTime, AttendanceEventType eventType) {
+    return isWithinSchedule(dateTime);
+  }
+
+  WorkSchedule copyWith({
+    Set<int>? workingDays,
+    int? startHour,
+    int? startMinute,
+    int? endHour,
+    int? endMinute,
+    int? bufferMinutesBefore,
+    int? bufferMinutesAfter,
+    ShiftSystem? shiftSystem,
+    int? firstShiftStartHour,
+    int? firstShiftStartMinute,
+    Set<int>? activeShiftIndices,
+  }) {
+    return WorkSchedule(
+      workingDays: workingDays ?? this.workingDays,
+      startHour: startHour ?? this.startHour,
+      startMinute: startMinute ?? this.startMinute,
+      endHour: endHour ?? this.endHour,
+      endMinute: endMinute ?? this.endMinute,
+      bufferMinutesBefore: bufferMinutesBefore ?? this.bufferMinutesBefore,
+      bufferMinutesAfter: bufferMinutesAfter ?? this.bufferMinutesAfter,
+      shiftSystem: shiftSystem ?? this.shiftSystem,
+      firstShiftStartHour: firstShiftStartHour ?? this.firstShiftStartHour,
+      firstShiftStartMinute:
+          firstShiftStartMinute ?? this.firstShiftStartMinute,
+      activeShiftIndices: activeShiftIndices ?? this.activeShiftIndices,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    'workingDays': workingDays.toList()..sort(),
+    'startHour': startHour,
+    'startMinute': startMinute,
+    'endHour': endHour,
+    'endMinute': endMinute,
+    'bufferMinutesBefore': bufferMinutesBefore,
+    'bufferMinutesAfter': bufferMinutesAfter,
+    'shiftSystem': shiftSystem.toJson(),
+    'firstShiftStartHour': firstShiftStartHour,
+    'firstShiftStartMinute': firstShiftStartMinute,
+    'activeShiftIndices': activeShiftIndices.toList()..sort(),
+  };
+
+  factory WorkSchedule.fromMap(Map<String, dynamic> map) {
+    final daysRaw = map['workingDays'];
+    final days = daysRaw is List
+        ? daysRaw.map((e) => (e as num).toInt()).toSet()
+        : WorkSchedule.egyptDefault().workingDays;
+    final activeRaw = map['activeShiftIndices'];
+    final active = activeRaw is List
+        ? activeRaw.map((e) => (e as num).toInt()).toSet()
+        : const {0, 1, 2};
+    return WorkSchedule(
+      workingDays: days,
+      startHour: (map['startHour'] as num?)?.toInt() ?? 8,
+      startMinute: (map['startMinute'] as num?)?.toInt() ?? 0,
+      endHour: (map['endHour'] as num?)?.toInt() ?? 17,
+      endMinute: (map['endMinute'] as num?)?.toInt() ?? 0,
+      bufferMinutesBefore: (map['bufferMinutesBefore'] as num?)?.toInt() ?? 60,
+      bufferMinutesAfter: (map['bufferMinutesAfter'] as num?)?.toInt() ?? 90,
+      shiftSystem: ShiftSystemX.fromJson(map['shiftSystem'] as String?),
+      firstShiftStartHour: (map['firstShiftStartHour'] as num?)?.toInt() ?? 7,
+      firstShiftStartMinute:
+          (map['firstShiftStartMinute'] as num?)?.toInt() ?? 0,
+      activeShiftIndices: active,
+    );
+  }
+
+  String toSummary({bool isEn = false}) {
+    if (shiftSystem == ShiftSystem.threeShifts8h) {
+      final anchor = formatHourMinute12(
+        firstShiftStartHour,
+        firstShiftStartMinute,
+        isEn: isEn,
+      );
+      return isEn
+          ? '3×8h shifts (from $anchor • ${workingDays.length}d)'
+          : '3 ورديات × 8 س (من $anchor • ${workingDays.length} أيام)';
+    }
+    if (shiftSystem == ShiftSystem.twoShifts12h) {
+      final anchor = formatHourMinute12(
+        firstShiftStartHour,
+        firstShiftStartMinute,
+        isEn: isEn,
+      );
+      return isEn
+          ? '2×12h shifts (from $anchor • ${workingDays.length}d)'
+          : 'ورديتان × 12 س (من $anchor • ${workingDays.length} أيام)';
+    }
+    final start = formatHourMinute12(startHour, startMinute, isEn: isEn);
+    final end = formatHourMinute12(endHour, endMinute, isEn: isEn);
+    return isEn
+        ? '$start - $end (${workingDays.length} days)'
+        : '$start - $end (${workingDays.length} أيام)';
+  }
+
+  String toSummaryAr() => toSummary(isEn: false);
+}
+
+/// موقع عمل (مقر رئيسي، فرع، موقع عميل...).
+class WorkLocation {
+  final String id;
+  final String name;
+  final double latitude;
+  final double longitude;
+  final double radiusMeters;
+  final bool isEnabled;
+  final bool notifyOnEnter;
+  final bool notifyOnExit;
+  final AlertMode enterAlertMode;
+  final AlertMode exitAlertMode;
+  final int repeatIntervalMinutes;
+  final int maxRepeats;
+  final bool useSchedule;
+  final WorkSchedule? customSchedule;
+  final bool currentlyInside;
+  final DateTime? lastTransitionAt;
+
+  const WorkLocation({
+    required this.id,
+    required this.name,
+    required this.latitude,
+    required this.longitude,
+    this.radiusMeters = 150.0,
+    this.isEnabled = true,
+    this.notifyOnEnter = true,
+    this.notifyOnExit = true,
+    this.enterAlertMode = AlertMode.repeatingAlarm,
+    this.exitAlertMode = AlertMode.repeatingAlarm,
+    this.repeatIntervalMinutes = 2,
+    this.maxRepeats = 10,
+    this.useSchedule = true,
+    this.customSchedule,
+    this.currentlyInside = false,
+    this.lastTransitionAt,
+  });
+
+  WorkSchedule effectiveSchedule(WorkSchedule globalSchedule) =>
+      customSchedule ?? globalSchedule;
+
+  AlertMode alertModeFor(AttendanceEventType eventType) =>
+      eventType == AttendanceEventType.enter ? enterAlertMode : exitAlertMode;
+
+  WorkLocation copyWith({
+    String? id,
+    String? name,
+    double? latitude,
+    double? longitude,
+    double? radiusMeters,
+    bool? isEnabled,
+    bool? notifyOnEnter,
+    bool? notifyOnExit,
+    AlertMode? enterAlertMode,
+    AlertMode? exitAlertMode,
+    int? repeatIntervalMinutes,
+    int? maxRepeats,
+    bool? useSchedule,
+    WorkSchedule? customSchedule,
+    bool clearCustomSchedule = false,
+    bool? currentlyInside,
+    DateTime? lastTransitionAt,
+  }) {
+    return WorkLocation(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      latitude: latitude ?? this.latitude,
+      longitude: longitude ?? this.longitude,
+      radiusMeters: radiusMeters ?? this.radiusMeters,
+      isEnabled: isEnabled ?? this.isEnabled,
+      notifyOnEnter: notifyOnEnter ?? this.notifyOnEnter,
+      notifyOnExit: notifyOnExit ?? this.notifyOnExit,
+      enterAlertMode: enterAlertMode ?? this.enterAlertMode,
+      exitAlertMode: exitAlertMode ?? this.exitAlertMode,
+      repeatIntervalMinutes:
+          repeatIntervalMinutes ?? this.repeatIntervalMinutes,
+      maxRepeats: maxRepeats ?? this.maxRepeats,
+      useSchedule: useSchedule ?? this.useSchedule,
+      customSchedule: clearCustomSchedule
+          ? null
+          : (customSchedule ?? this.customSchedule),
+      currentlyInside: currentlyInside ?? this.currentlyInside,
+      lastTransitionAt: lastTransitionAt ?? this.lastTransitionAt,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'name': name,
+    'latitude': latitude,
+    'longitude': longitude,
+    'radiusMeters': radiusMeters,
+    'isEnabled': isEnabled,
+    'notifyOnEnter': notifyOnEnter,
+    'notifyOnExit': notifyOnExit,
+    'enterAlertMode': enterAlertMode.toJson(),
+    'exitAlertMode': exitAlertMode.toJson(),
+    'repeatIntervalMinutes': repeatIntervalMinutes,
+    'maxRepeats': maxRepeats,
+    'useSchedule': useSchedule,
+    'customSchedule': customSchedule?.toMap(),
+    'currentlyInside': currentlyInside,
+    'lastTransitionAt': lastTransitionAt?.toIso8601String(),
+  };
+
+  factory WorkLocation.fromMap(Map<String, dynamic> map) {
+    return WorkLocation(
+      id: map['id'] as String? ?? '',
+      name: map['name'] as String? ?? 'موقع عمل',
+      latitude: (map['latitude'] as num?)?.toDouble() ?? 30.0444,
+      longitude: (map['longitude'] as num?)?.toDouble() ?? 31.2357,
+      radiusMeters: (map['radiusMeters'] as num?)?.toDouble() ?? 150.0,
+      isEnabled: map['isEnabled'] as bool? ?? true,
+      notifyOnEnter: map['notifyOnEnter'] as bool? ?? true,
+      notifyOnExit: map['notifyOnExit'] as bool? ?? true,
+      enterAlertMode: AlertModeX.fromJson(map['enterAlertMode'] as String?),
+      exitAlertMode: AlertModeX.fromJson(map['exitAlertMode'] as String?),
+      repeatIntervalMinutes:
+          (map['repeatIntervalMinutes'] as num?)?.toInt() ?? 2,
+      maxRepeats: (map['maxRepeats'] as num?)?.toInt() ?? 10,
+      useSchedule: map['useSchedule'] as bool? ?? true,
+      customSchedule: map['customSchedule'] is Map<String, dynamic>
+          ? WorkSchedule.fromMap(map['customSchedule'] as Map<String, dynamic>)
+          : null,
+      currentlyInside: map['currentlyInside'] as bool? ?? false,
+      lastTransitionAt: map['lastTransitionAt'] != null
+          ? DateTime.tryParse(map['lastTransitionAt'] as String)
+          : null,
+    );
+  }
+
+  String toJsonString() => jsonEncode(toMap());
+
+  factory WorkLocation.fromJsonString(String source) =>
+      WorkLocation.fromMap(jsonDecode(source) as Map<String, dynamic>);
+}
+
+/// سجل حضور أو انصراف محفوظ تلقائياً أو يدوياً.
+class AttendanceRecord {
+  final String id;
+  final String locationId;
+  final String locationName;
+  final AttendanceEventType eventType;
+  final DateTime triggeredAt;
+  final DateTime? confirmedAt;
+  final AttendanceStatus status;
+  final double? distanceMeters;
+  final bool isSimulated;
+  final String? note;
+
+  const AttendanceRecord({
+    required this.id,
+    required this.locationId,
+    required this.locationName,
+    required this.eventType,
+    required this.triggeredAt,
+    this.confirmedAt,
+    this.status = AttendanceStatus.pending,
+    this.distanceMeters,
+    this.isSimulated = false,
+    this.note,
+  });
+
+  AttendanceRecord copyWith({
+    String? id,
+    String? locationId,
+    String? locationName,
+    AttendanceEventType? eventType,
+    DateTime? triggeredAt,
+    DateTime? confirmedAt,
+    AttendanceStatus? status,
+    double? distanceMeters,
+    bool? isSimulated,
+    String? note,
+  }) {
+    return AttendanceRecord(
+      id: id ?? this.id,
+      locationId: locationId ?? this.locationId,
+      locationName: locationName ?? this.locationName,
+      eventType: eventType ?? this.eventType,
+      triggeredAt: triggeredAt ?? this.triggeredAt,
+      confirmedAt: confirmedAt ?? this.confirmedAt,
+      status: status ?? this.status,
+      distanceMeters: distanceMeters ?? this.distanceMeters,
+      isSimulated: isSimulated ?? this.isSimulated,
+      note: note ?? this.note,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'locationId': locationId,
+    'locationName': locationName,
+    'eventType': eventType.toJson(),
+    'triggeredAt': triggeredAt.toIso8601String(),
+    'confirmedAt': confirmedAt?.toIso8601String(),
+    'status': status.toJson(),
+    'distanceMeters': distanceMeters,
+    'isSimulated': isSimulated,
+    'note': note,
+  };
+
+  factory AttendanceRecord.fromMap(Map<String, dynamic> map) {
+    return AttendanceRecord(
+      id: map['id'] as String? ?? '',
+      locationId: map['locationId'] as String? ?? '',
+      locationName: map['locationName'] as String? ?? 'موقع عمل',
+      eventType: AttendanceEventTypeX.fromJson(map['eventType'] as String?),
+      triggeredAt:
+          DateTime.tryParse(map['triggeredAt'] as String? ?? '') ??
+          DateTime.now(),
+      confirmedAt: map['confirmedAt'] != null
+          ? DateTime.tryParse(map['confirmedAt'] as String)
+          : null,
+      status: AttendanceStatusX.fromJson(map['status'] as String?),
+      distanceMeters: (map['distanceMeters'] as num?)?.toDouble(),
+      isSimulated: map['isSimulated'] as bool? ?? false,
+      note: map['note'] as String?,
+    );
+  }
+}
+
+/// تذكير نشط بانتظار أن يضغط المستخدم «تمت البصمة» أو «غفوة».
+class PendingReminder {
+  final String recordId;
+  final String locationId;
+  final String locationName;
+  final AttendanceEventType eventType;
+  final AlertMode alertMode;
+  final int repeatIntervalMinutes;
+  final DateTime startedAt;
+  final DateTime? snoozedUntil;
+
+  const PendingReminder({
+    required this.recordId,
+    required this.locationId,
+    required this.locationName,
+    required this.eventType,
+    required this.alertMode,
+    required this.repeatIntervalMinutes,
+    required this.startedAt,
+    this.snoozedUntil,
+  });
+
+  PendingReminder copyWith({DateTime? snoozedUntil, bool clearSnooze = false}) {
+    return PendingReminder(
+      recordId: recordId,
+      locationId: locationId,
+      locationName: locationName,
+      eventType: eventType,
+      alertMode: alertMode,
+      repeatIntervalMinutes: repeatIntervalMinutes,
+      startedAt: startedAt,
+      snoozedUntil: clearSnooze ? null : (snoozedUntil ?? this.snoozedUntil),
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    'recordId': recordId,
+    'locationId': locationId,
+    'locationName': locationName,
+    'eventType': eventType.toJson(),
+    'alertMode': alertMode.toJson(),
+    'repeatIntervalMinutes': repeatIntervalMinutes,
+    'startedAt': startedAt.toIso8601String(),
+    'snoozedUntil': snoozedUntil?.toIso8601String(),
+  };
+
+  factory PendingReminder.fromMap(Map<String, dynamic> map) {
+    return PendingReminder(
+      recordId: map['recordId'] as String? ?? '',
+      locationId: map['locationId'] as String? ?? '',
+      locationName: map['locationName'] as String? ?? 'موقع عمل',
+      eventType: AttendanceEventTypeX.fromJson(map['eventType'] as String?),
+      alertMode: AlertModeX.fromJson(map['alertMode'] as String?),
+      repeatIntervalMinutes:
+          (map['repeatIntervalMinutes'] as num?)?.toInt() ?? 2,
+      startedAt:
+          DateTime.tryParse(map['startedAt'] as String? ?? '') ??
+          DateTime.now(),
+      snoozedUntil: map['snoozedUntil'] != null
+          ? DateTime.tryParse(map['snoozedUntil'] as String)
+          : null,
+    );
+  }
+}
+
+/// إعدادات التطبيق العامة.
+class AppSettings {
+  final WorkSchedule globalSchedule;
+  final bool isMonitoringActive;
+  final double defaultRadiusMeters;
+  final double hysteresisMeters;
+  final bool enableSound;
+  final bool enableVibration;
+  final bool darkMode;
+  final bool useSystemTheme;
+
+  /// `'ar'` أو `'en'` أو `'system'`.
+  final String languageCode;
+
+  const AppSettings({
+    required this.globalSchedule,
+    this.isMonitoringActive = true,
+    this.defaultRadiusMeters = 150.0,
+    this.hysteresisMeters = 25.0,
+    this.enableSound = true,
+    this.enableVibration = true,
+    this.darkMode = false,
+    this.useSystemTheme = true,
+    this.languageCode = 'ar',
+  });
+
+  factory AppSettings.defaults() =>
+      AppSettings(globalSchedule: WorkSchedule.egyptDefault());
+
+  bool get isEnglish => languageCode == 'en';
+
+  AppSettings copyWith({
+    WorkSchedule? globalSchedule,
+    bool? isMonitoringActive,
+    double? defaultRadiusMeters,
+    double? hysteresisMeters,
+    bool? enableSound,
+    bool? enableVibration,
+    bool? darkMode,
+    bool? useSystemTheme,
+    String? languageCode,
+  }) {
+    return AppSettings(
+      globalSchedule: globalSchedule ?? this.globalSchedule,
+      isMonitoringActive: isMonitoringActive ?? this.isMonitoringActive,
+      defaultRadiusMeters: defaultRadiusMeters ?? this.defaultRadiusMeters,
+      hysteresisMeters: hysteresisMeters ?? this.hysteresisMeters,
+      enableSound: enableSound ?? this.enableSound,
+      enableVibration: enableVibration ?? this.enableVibration,
+      darkMode: darkMode ?? this.darkMode,
+      useSystemTheme: useSystemTheme ?? this.useSystemTheme,
+      languageCode: languageCode ?? this.languageCode,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    'globalSchedule': globalSchedule.toMap(),
+    'isMonitoringActive': isMonitoringActive,
+    'defaultRadiusMeters': defaultRadiusMeters,
+    'hysteresisMeters': hysteresisMeters,
+    'enableSound': enableSound,
+    'enableVibration': enableVibration,
+    'darkMode': darkMode,
+    'useSystemTheme': useSystemTheme,
+    'languageCode': languageCode,
+  };
+
+  factory AppSettings.fromMap(Map<String, dynamic> map) {
+    return AppSettings(
+      globalSchedule: map['globalSchedule'] is Map<String, dynamic>
+          ? WorkSchedule.fromMap(map['globalSchedule'] as Map<String, dynamic>)
+          : WorkSchedule.egyptDefault(),
+      isMonitoringActive: map['isMonitoringActive'] as bool? ?? true,
+      defaultRadiusMeters:
+          (map['defaultRadiusMeters'] as num?)?.toDouble() ?? 150.0,
+      hysteresisMeters: (map['hysteresisMeters'] as num?)?.toDouble() ?? 25.0,
+      enableSound: map['enableSound'] as bool? ?? true,
+      enableVibration: map['enableVibration'] as bool? ?? true,
+      darkMode: map['darkMode'] as bool? ?? false,
+      useSystemTheme: map['useSystemTheme'] as bool? ?? true,
+      languageCode: map['languageCode'] as String? ?? 'ar',
+    );
+  }
+}

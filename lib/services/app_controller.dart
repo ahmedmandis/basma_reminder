@@ -1,0 +1,654 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:uuid/uuid.dart';
+
+import '../models/models.dart';
+import '../utils/formatters.dart';
+import 'background_geofence_service.dart';
+import 'export_service.dart';
+import 'geofence_engine.dart';
+import 'notification_service.dart';
+import 'storage_service.dart';
+
+class PermissionStatusSnapshot {
+  final bool locationWhenInUse;
+  final bool locationAlways;
+  final bool notifications;
+  final bool exactAlarm;
+  final bool batteryOptimizationIgnored;
+  final bool gpsServiceEnabled;
+
+  const PermissionStatusSnapshot({
+    this.locationWhenInUse = false,
+    this.locationAlways = false,
+    this.notifications = false,
+    this.exactAlarm = false,
+    this.batteryOptimizationIgnored = false,
+    this.gpsServiceEnabled = false,
+  });
+
+  bool get allCriticalGranted => locationAlways && notifications;
+}
+
+class AppController extends ChangeNotifier {
+  StorageService? _storage;
+  final _uuid = const Uuid();
+
+  List<WorkLocation> _locations = [];
+  List<AttendanceRecord> _records = [];
+  AppSettings _settings = AppSettings.defaults();
+  PendingReminder? _pendingReminder;
+
+  Position? _currentPosition;
+  StreamSubscription<Position>? _positionSub;
+  PermissionStatusSnapshot _permissions = const PermissionStatusSnapshot();
+  String? _lastSyncMessage;
+  bool _isBusy = false;
+
+  AppController([this._storage]) {
+    if (_storage != null) {
+      _loadFromStorage();
+    }
+  }
+
+  void attachStorage(StorageService storage) {
+    _storage = storage;
+    _loadFromStorage();
+    notifyListeners();
+  }
+
+  List<WorkLocation> get locations => List.unmodifiable(_locations);
+  List<AttendanceRecord> get records => List.unmodifiable(_records);
+  AppSettings get settings => _settings;
+  PendingReminder? get pendingReminder => _pendingReminder;
+  Position? get currentPosition => _currentPosition;
+  PermissionStatusSnapshot get permissions => _permissions;
+  String? get lastSyncMessage => _lastSyncMessage;
+  bool get isBusy => _isBusy;
+
+  List<WorkLocation> get enabledLocations =>
+      _locations.where((l) => l.isEnabled).toList();
+
+  /// يهيّئ البيانات والخدمات بأمان بعد تشغيل الواجهة حتى لا يتوقف التطبيق عند البدء.
+  Future<void> initialize() async {
+    if (_storage != null) {
+      try {
+        _loadFromStorage();
+        notifyListeners();
+      } catch (e) {
+        debugPrint('loadFromStorage error: $e');
+      }
+    }
+
+    try {
+      await NotificationService.initialize().timeout(
+        const Duration(seconds: 6),
+      );
+      NotificationService.onForegroundAction = _handleNotificationAction;
+    } catch (e) {
+      debugPrint('NotificationService init error: $e');
+    }
+
+    try {
+      await refreshPermissions().timeout(const Duration(seconds: 5));
+    } catch (e) {
+      debugPrint('refreshPermissions init error: $e');
+    }
+
+    try {
+      if (_locations.isNotEmpty) {
+        await _syncNativeGeofences().timeout(const Duration(seconds: 6));
+      }
+    } catch (e) {
+      debugPrint('syncNativeGeofences init error: $e');
+    }
+
+    _startForegroundLocationStreamIfPermitted();
+    notifyListeners();
+  }
+
+  /// يعيد تحميل البيانات عند عودة التطبيق للواجهة (لإظهار ما حدث في الخلفية).
+  Future<void> reloadFromDisk() async {
+    final storage = _storage;
+    if (storage != null) {
+      try {
+        await storage.reload().timeout(const Duration(seconds: 4));
+        _loadFromStorage();
+      } catch (e) {
+        debugPrint('reloadFromDisk error: $e');
+      }
+    }
+    try {
+      await refreshPermissions().timeout(const Duration(seconds: 4));
+    } catch (e) {
+      debugPrint('refreshPermissions reload error: $e');
+    }
+    notifyListeners();
+  }
+
+  void _loadFromStorage() {
+    final storage = _storage;
+    if (storage == null) return;
+    _locations = storage.loadLocations();
+    _records = storage.loadRecords();
+    _settings = storage.loadSettings();
+    _pendingReminder = storage.loadPendingReminder();
+  }
+
+  Future<void> _handleNotificationAction(
+    String actionId,
+    Map<String, dynamic> payload,
+  ) async {
+    if (actionId == kConfirmPunchActionId) {
+      await confirmPendingReminder();
+    } else if (actionId == kSnooze5ActionId) {
+      await snoozePendingReminder(const Duration(minutes: 5));
+    } else {
+      await reloadFromDisk();
+    }
+  }
+
+  // --- إدارة الصلاحيات ---
+  Future<void> refreshPermissions() async {
+    try {
+      final gpsEnabled = await Geolocator.isLocationServiceEnabled();
+      final locWhen = await Permission.locationWhenInUse.isGranted;
+      final locAlways = await Permission.locationAlways.isGranted;
+      var notif = true;
+      try {
+        notif = await Permission.notification.isGranted;
+      } catch (_) {}
+      var exactAlarm = true;
+      var batteryIgnored = true;
+
+      if (!kIsWeb && Platform.isAndroid) {
+        try {
+          exactAlarm = await Permission.scheduleExactAlarm.isGranted;
+        } catch (_) {}
+        try {
+          batteryIgnored =
+              await Permission.ignoreBatteryOptimizations.isGranted;
+        } catch (_) {}
+      }
+
+      _permissions = PermissionStatusSnapshot(
+        locationWhenInUse: locWhen,
+        locationAlways: locAlways,
+        notifications: notif,
+        exactAlarm: exactAlarm,
+        batteryOptimizationIgnored: batteryIgnored,
+        gpsServiceEnabled: gpsEnabled,
+      );
+      notifyListeners();
+    } catch (e) {
+      debugPrint('refreshPermissions error: $e');
+    }
+  }
+
+  Future<bool> requestLocationWhenInUse() async {
+    final status = await Permission.locationWhenInUse.request();
+    await refreshPermissions();
+    if (status.isGranted) {
+      await fetchCurrentPosition();
+      _startForegroundLocationStreamIfPermitted();
+      await _syncNativeGeofences();
+    }
+    return status.isGranted;
+  }
+
+  Future<bool> requestLocationAlways() async {
+    final when = await Permission.locationWhenInUse.request();
+    if (!when.isGranted) {
+      await refreshPermissions();
+      return false;
+    }
+    final always = await Permission.locationAlways.request();
+    await refreshPermissions();
+    if (always.isGranted) {
+      await _syncNativeGeofences();
+    }
+    return always.isGranted;
+  }
+
+  Future<void> requestNotificationsAndAlarms() async {
+    await NotificationService.requestPermissions();
+    await Permission.notification.request();
+    if (!kIsWeb && Platform.isAndroid) {
+      await Permission.scheduleExactAlarm.request();
+    }
+    await refreshPermissions();
+  }
+
+  Future<void> requestBatteryOptimizationExemption() async {
+    if (!kIsWeb && Platform.isAndroid) {
+      await Permission.ignoreBatteryOptimizations.request();
+      await refreshPermissions();
+    }
+  }
+
+  Future<void> openSystemSettings() async {
+    await openAppSettings();
+  }
+
+  // --- GPS والمراقبة الحية ---
+  Future<Position?> fetchCurrentPosition() async {
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) return null;
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return null;
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 12),
+        ),
+      );
+      _currentPosition = pos;
+      await _evaluateLivePosition(pos);
+      notifyListeners();
+      return pos;
+    } catch (e) {
+      debugPrint('fetchCurrentPosition error: $e');
+      return null;
+    }
+  }
+
+  void _startForegroundLocationStreamIfPermitted() {
+    if (_positionSub != null) return;
+    if (!_permissions.locationWhenInUse && !_permissions.locationAlways) return;
+
+    try {
+      _positionSub =
+          Geolocator.getPositionStream(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              distanceFilter: 15,
+            ),
+          ).listen(
+            (pos) async {
+              _currentPosition = pos;
+              await _evaluateLivePosition(pos);
+              notifyListeners();
+            },
+            onError: (Object e) {
+              debugPrint('positionStream error: $e');
+            },
+          );
+    } catch (e) {
+      debugPrint('startForegroundLocationStream error: $e');
+    }
+  }
+
+  Future<void> _evaluateLivePosition(Position pos) async {
+    final result = GeofenceEngine.evaluatePosition(
+      locations: _locations,
+      latitude: pos.latitude,
+      longitude: pos.longitude,
+      settings: _settings,
+      timestamp: DateTime.now(),
+    );
+
+    if (result.transitions.isEmpty) return;
+
+    _locations = result.updatedLocations;
+    await _storage?.saveLocations(_locations);
+
+    for (final t in result.transitions) {
+      if (!t.shouldAlert) continue;
+      await _triggerReminderForLocation(
+        location: t.location,
+        eventType: t.eventType,
+        distanceMeters: t.distanceMeters,
+        timestamp: t.timestamp,
+        isSimulated: false,
+      );
+    }
+  }
+
+  double? distanceTo(WorkLocation loc) {
+    final pos = _currentPosition;
+    if (pos == null) return null;
+    return GeofenceEngine.distanceMeters(
+      lat1: pos.latitude,
+      lon1: pos.longitude,
+      lat2: loc.latitude,
+      lon2: loc.longitude,
+    );
+  }
+
+  Future<void> _syncNativeGeofences() async {
+    final error = await BackgroundGeofenceService.syncGeofences(
+      locations: _locations,
+      isMonitoringActive: _settings.isMonitoringActive,
+    );
+    _lastSyncMessage = error;
+  }
+
+  // --- إدارة مواقع العمل ---
+  Future<void> saveLocation(WorkLocation location) async {
+    final idx = _locations.indexWhere((l) => l.id == location.id);
+    if (idx >= 0) {
+      _locations = [..._locations]..[idx] = location;
+    } else {
+      _locations = [..._locations, location];
+    }
+    await _storage?.saveLocations(_locations);
+    await _syncNativeGeofences();
+    notifyListeners();
+  }
+
+  Future<void> deleteLocation(String locationId) async {
+    _locations = _locations.where((l) => l.id != locationId).toList();
+    await _storage?.saveLocations(_locations);
+    await _syncNativeGeofences();
+    notifyListeners();
+  }
+
+  Future<void> toggleLocationEnabled(String locationId, bool enabled) async {
+    final idx = _locations.indexWhere((l) => l.id == locationId);
+    if (idx < 0) return;
+    _locations = [..._locations]
+      ..[idx] = _locations[idx].copyWith(isEnabled: enabled);
+    await _storage?.saveLocations(_locations);
+    await _syncNativeGeofences();
+    notifyListeners();
+  }
+
+  // --- إدارة الإعدادات ---
+  Future<void> updateSettings(AppSettings newSettings) async {
+    final monitoringChanged =
+        newSettings.isMonitoringActive != _settings.isMonitoringActive;
+    _settings = newSettings;
+    await _storage?.saveSettings(_settings);
+    if (monitoringChanged) {
+      await _syncNativeGeofences();
+    }
+    notifyListeners();
+  }
+
+  // --- التذكيرات والبصمة ---
+  Future<void> _triggerReminderForLocation({
+    required WorkLocation location,
+    required AttendanceEventType eventType,
+    required double? distanceMeters,
+    required DateTime timestamp,
+    required bool isSimulated,
+    String? note,
+  }) async {
+    final recordId = _uuid.v4();
+    final record = AttendanceRecord(
+      id: recordId,
+      locationId: location.id,
+      locationName: location.name,
+      eventType: eventType,
+      triggeredAt: timestamp,
+      status: AttendanceStatus.pending,
+      distanceMeters: distanceMeters,
+      isSimulated: isSimulated,
+      note: note,
+    );
+
+    _records = [record, ..._records];
+    await _storage?.saveRecords(_records);
+
+    final reminder = PendingReminder(
+      recordId: recordId,
+      locationId: location.id,
+      locationName: location.name,
+      eventType: eventType,
+      alertMode: location.alertModeFor(eventType),
+      repeatIntervalMinutes: location.repeatIntervalMinutes,
+      startedAt: timestamp,
+    );
+    _pendingReminder = reminder;
+    await _storage?.savePendingReminder(reminder);
+
+    await NotificationService.showPunchReminder(
+      reminder: reminder,
+      settings: _settings,
+      maxRepeats: location.maxRepeats,
+    );
+    notifyListeners();
+  }
+
+  /// محاكاة فورية لوصول أو مغادرة لتجربة التنبيه العادي أو المنبه المتكرر بدون المشي للمكتب.
+  Future<void> simulateEvent({
+    required WorkLocation location,
+    required AttendanceEventType eventType,
+  }) async {
+    final now = DateTime.now();
+    final idx = _locations.indexWhere((l) => l.id == location.id);
+    final updatedLoc = location.copyWith(
+      currentlyInside: eventType == AttendanceEventType.enter,
+      lastTransitionAt: now,
+    );
+    if (idx >= 0) {
+      _locations = [..._locations]..[idx] = updatedLoc;
+      await _storage?.saveLocations(_locations);
+    }
+
+    final simulatedDistance = eventType == AttendanceEventType.enter
+        ? (location.radiusMeters * 0.4).roundToDouble()
+        : (location.radiusMeters + 45).roundToDouble();
+
+    await _triggerReminderForLocation(
+      location: updatedLoc,
+      eventType: eventType,
+      distanceMeters: simulatedDistance,
+      timestamp: now,
+      isSimulated: true,
+      note: 'تجربة محاكاة',
+    );
+  }
+
+  /// تأكيد تنفيذ البصمة وإيقاف كل التنبيهات المتكررة فوراً.
+  Future<void> confirmPendingReminder() async {
+    final pending = _pendingReminder;
+    await NotificationService.cancelAllReminders();
+    if (pending != null) {
+      final now = DateTime.now();
+      final idx = _records.indexWhere((r) => r.id == pending.recordId);
+      if (idx >= 0) {
+        _records = [..._records]
+          ..[idx] = _records[idx].copyWith(
+            status: AttendanceStatus.confirmed,
+            confirmedAt: now,
+          );
+        await _storage?.saveRecords(_records);
+      }
+      _pendingReminder = null;
+      await _storage?.savePendingReminder(null);
+    }
+    notifyListeners();
+  }
+
+  Future<void> dismissPendingReminder() async {
+    final pending = _pendingReminder;
+    await NotificationService.cancelAllReminders();
+    if (pending != null) {
+      final idx = _records.indexWhere((r) => r.id == pending.recordId);
+      if (idx >= 0) {
+        _records = [..._records]
+          ..[idx] = _records[idx].copyWith(status: AttendanceStatus.dismissed);
+        await _storage?.saveRecords(_records);
+      }
+      _pendingReminder = null;
+      await _storage?.savePendingReminder(null);
+    }
+    notifyListeners();
+  }
+
+  Future<void> snoozePendingReminder(Duration duration) async {
+    final pending = _pendingReminder;
+    if (pending == null) return;
+    final snoozed = pending.copyWith(
+      snoozedUntil: DateTime.now().add(duration),
+    );
+    _pendingReminder = snoozed;
+    await _storage?.savePendingReminder(snoozed);
+    await NotificationService.snoozeReminder(
+      reminder: snoozed,
+      settings: _settings,
+      duration: duration,
+    );
+    notifyListeners();
+  }
+
+  // --- إدارة السجل ---
+  Future<void> confirmRecordById(String recordId) async {
+    final idx = _records.indexWhere((r) => r.id == recordId);
+    if (idx < 0) return;
+    _records = [..._records]
+      ..[idx] = _records[idx].copyWith(
+        status: AttendanceStatus.confirmed,
+        confirmedAt: DateTime.now(),
+      );
+    await _storage?.saveRecords(_records);
+
+    if (_pendingReminder?.recordId == recordId) {
+      await NotificationService.cancelAllReminders();
+      _pendingReminder = null;
+      await _storage?.savePendingReminder(null);
+    }
+    notifyListeners();
+  }
+
+  Future<void> addManualPunch({
+    required AttendanceEventType eventType,
+    WorkLocation? location,
+    String? note,
+  }) async {
+    final now = DateTime.now();
+    final loc = location ?? (_locations.isNotEmpty ? _locations.first : null);
+    final record = AttendanceRecord(
+      id: _uuid.v4(),
+      locationId: loc?.id ?? 'manual',
+      locationName: loc?.name ?? 'تسجيل يدوي',
+      eventType: eventType,
+      triggeredAt: now,
+      confirmedAt: now,
+      status: AttendanceStatus.confirmed,
+      distanceMeters: loc != null ? distanceTo(loc) : null,
+      note: note ?? 'تسجيل يدوي',
+    );
+    _records = [record, ..._records];
+    await _storage?.saveRecords(_records);
+    notifyListeners();
+  }
+
+  Future<void> deleteRecord(String recordId) async {
+    _records = _records.where((r) => r.id != recordId).toList();
+    await _storage?.saveRecords(_records);
+    if (_pendingReminder?.recordId == recordId) {
+      await NotificationService.cancelAllReminders();
+      _pendingReminder = null;
+      await _storage?.savePendingReminder(null);
+    }
+    notifyListeners();
+  }
+
+  /// تعديل وقت البصمة (ووقت التأكيد والملاحظة والحالة) بعد تسجيلها.
+  Future<void> updateRecord({
+    required String recordId,
+    required DateTime triggeredAt,
+    DateTime? confirmedAt,
+    AttendanceStatus? status,
+    AttendanceEventType? eventType,
+    String? note,
+  }) async {
+    final idx = _records.indexWhere((r) => r.id == recordId);
+    if (idx < 0) return;
+
+    final existing = _records[idx];
+    final nextStatus = status ?? existing.status;
+    final nextConfirmedAt = nextStatus == AttendanceStatus.confirmed
+        ? (confirmedAt ?? triggeredAt)
+        : null;
+
+    final updated = existing.copyWith(
+      triggeredAt: triggeredAt,
+      confirmedAt: nextConfirmedAt,
+      status: nextStatus,
+      eventType: eventType ?? existing.eventType,
+      note: note,
+    );
+
+    final nextList = [..._records]..[idx] = updated;
+    nextList.sort((a, b) => b.triggeredAt.compareTo(a.triggeredAt));
+    _records = nextList;
+    await _storage?.saveRecords(_records);
+    notifyListeners();
+  }
+
+  Future<void> exportRecordsCsv({
+    List<AttendanceRecord>? subset,
+    bool? isEn,
+  }) async {
+    _isBusy = true;
+    notifyListeners();
+    try {
+      await ExportService.exportAndShare(
+        subset ?? _records,
+        isEn: isEn ?? _settings.isEnglish,
+      );
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// ملخص بصمات اليوم (أول دخول، آخر خروج، وإجمالي الساعات).
+  ({
+    DateTime? firstEnter,
+    DateTime? lastExit,
+    Duration? workedDuration,
+    int countToday,
+  }) getTodaySummary() {
+    final now = DateTime.now();
+    final today = _records
+        .where((r) => isSameDay(r.triggeredAt, now) && !r.isSimulated)
+        .toList();
+
+    final enters =
+        today.where((r) => r.eventType == AttendanceEventType.enter).toList()
+          ..sort((a, b) => a.triggeredAt.compareTo(b.triggeredAt));
+    final exits =
+        today.where((r) => r.eventType == AttendanceEventType.exit).toList()
+          ..sort((a, b) => b.triggeredAt.compareTo(a.triggeredAt));
+
+    final firstEnter = enters.isNotEmpty ? enters.first.triggeredAt : null;
+    final lastExit = exits.isNotEmpty ? exits.first.triggeredAt : null;
+
+    Duration? worked;
+    if (firstEnter != null) {
+      final endRef =
+          (lastExit != null && lastExit.isAfter(firstEnter)) ? lastExit : now;
+      worked = endRef.difference(firstEnter);
+    }
+
+    return (
+      firstEnter: firstEnter,
+      lastExit: lastExit,
+      workedDuration: worked,
+      countToday: today.length,
+    );
+  }
+
+  @override
+  void dispose() {
+    _positionSub?.cancel();
+    super.dispose();
+  }
+}
