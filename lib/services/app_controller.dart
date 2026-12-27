@@ -9,10 +9,13 @@ import 'package:uuid/uuid.dart';
 import '../models/models.dart';
 import '../utils/formatters.dart';
 import 'background_geofence_service.dart';
+import 'backup_service.dart';
 import 'export_service.dart';
 import 'geofence_engine.dart';
 import 'notification_service.dart';
 import 'storage_service.dart';
+import 'widget_service.dart';
+import 'wifi_service.dart';
 
 class PermissionStatusSnapshot {
   final bool locationWhenInUse;
@@ -44,6 +47,7 @@ class AppController extends ChangeNotifier {
   PendingReminder? _pendingReminder;
 
   Position? _currentPosition;
+  String? _currentWifiSsid;
   StreamSubscription<Position>? _positionSub;
   PermissionStatusSnapshot _permissions = const PermissionStatusSnapshot();
   String? _lastSyncMessage;
@@ -66,12 +70,21 @@ class AppController extends ChangeNotifier {
   AppSettings get settings => _settings;
   PendingReminder? get pendingReminder => _pendingReminder;
   Position? get currentPosition => _currentPosition;
+  String? get currentWifiSsid => _currentWifiSsid;
   PermissionStatusSnapshot get permissions => _permissions;
   String? get lastSyncMessage => _lastSyncMessage;
   bool get isBusy => _isBusy;
 
   List<WorkLocation> get enabledLocations =>
       _locations.where((l) => l.isEnabled).toList();
+
+  bool get isDayOffToday {
+    final today = DateTime.now();
+    return _settings.globalSchedule.assignmentForDate(today)?.isDayOff ?? false;
+  }
+
+  bool isConnectedToWorkWifi(WorkLocation loc) =>
+      WifiService.matches(_currentWifiSsid, loc.wifiSsid);
 
   /// يهيّئ البيانات والخدمات بأمان بعد تشغيل الواجهة حتى لا يتوقف التطبيق عند البدء.
   Future<void> initialize() async {
@@ -94,10 +107,21 @@ class AppController extends ChangeNotifier {
     }
 
     try {
+      await WidgetService.initialize().timeout(const Duration(seconds: 4));
+      await _syncWidget();
+    } catch (e) {
+      debugPrint('WidgetService init error: $e');
+    }
+
+    try {
       await refreshPermissions().timeout(const Duration(seconds: 5));
     } catch (e) {
       debugPrint('refreshPermissions init error: $e');
     }
+
+    try {
+      await refreshWifiAndCheck().timeout(const Duration(seconds: 4));
+    } catch (_) {}
 
     try {
       if (_locations.isNotEmpty) {
@@ -108,6 +132,88 @@ class AppController extends ChangeNotifier {
     }
 
     _startForegroundLocationStreamIfPermitted();
+    notifyListeners();
+  }
+
+  Future<void> _syncWidget() => WidgetService.syncState(
+    settings: _settings,
+    records: _records,
+    pending: _pendingReminder,
+  );
+
+  /// يفحص شبكة Wi-Fi الحالية للتأكد من الوصول داخل مبنى العمل حتى عند ضعف GPS.
+  Future<String?> refreshWifiAndCheck() async {
+    final ssid = await WifiService.getCurrentSsid();
+    _currentWifiSsid = ssid;
+
+    if (ssid != null && _settings.isMonitoringActive) {
+      final now = DateTime.now();
+      for (var i = 0; i < _locations.length; i++) {
+        final loc = _locations[i];
+        if (!loc.isEnabled || loc.currentlyInside) continue;
+        if (!WifiService.matches(ssid, loc.wifiSsid)) continue;
+
+        final updated = loc.copyWith(
+          currentlyInside: true,
+          lastTransitionAt: now,
+        );
+        _locations = [..._locations]..[i] = updated;
+        await _storage?.saveLocations(_locations);
+
+        final decision = GeofenceEngine.shouldTriggerAlert(
+          location: updated,
+          eventType: AttendanceEventType.enter,
+          settings: _settings,
+          timestamp: now,
+        );
+        if (decision.shouldAlert) {
+          await _triggerReminderForLocation(
+            location: updated,
+            eventType: AttendanceEventType.enter,
+            distanceMeters: 0,
+            timestamp: now,
+            isSimulated: false,
+            note: _settings.isEnglish
+                ? 'Detected via Wi-Fi ($ssid)'
+                : 'تم الرصد عبر Wi-Fi ($ssid)',
+          );
+        }
+      }
+    }
+
+    notifyListeners();
+    return ssid;
+  }
+
+  /// تبديل سريع لإجازة اليوم لإيقاف تنبيهات اليوم فقط (أو إلغاء الإجازة).
+  Future<void> toggleDayOffToday() async {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final schedule = _settings.globalSchedule;
+    final existing = schedule.assignmentForDate(today);
+    final list = [...schedule.calendarAssignments];
+
+    if (existing != null && existing.isDayOff) {
+      list.removeWhere((a) => a.id == existing.id);
+    } else {
+      list.add(
+        ShiftAssignment(
+          id: _uuid.v4(),
+          startDate: today,
+          endDate: today,
+          shiftIndex: -1,
+        ),
+      );
+      await NotificationService.cancelAllReminders();
+      _pendingReminder = null;
+      await _storage?.savePendingReminder(null);
+    }
+
+    _settings = _settings.copyWith(
+      globalSchedule: schedule.copyWith(calendarAssignments: list),
+    );
+    await _storage?.saveSettings(_settings);
+    await _syncWidget();
     notifyListeners();
   }
 
@@ -127,6 +233,9 @@ class AppController extends ChangeNotifier {
     } catch (e) {
       debugPrint('refreshPermissions reload error: $e');
     }
+    try {
+      await _syncWidget();
+    } catch (_) {}
     notifyListeners();
   }
 
@@ -387,6 +496,14 @@ class AppController extends ChangeNotifier {
     String? note,
   }) async {
     final recordId = _uuid.v4();
+    final int? lateMinutes =
+        (eventType == AttendanceEventType.enter && !isSimulated)
+        ? GeofenceEngine.calculateLateMinutes(
+            schedule: location.effectiveSchedule(_settings.globalSchedule),
+            timestamp: timestamp,
+          )
+        : null;
+
     final record = AttendanceRecord(
       id: recordId,
       locationId: location.id,
@@ -397,6 +514,7 @@ class AppController extends ChangeNotifier {
       distanceMeters: distanceMeters,
       isSimulated: isSimulated,
       note: note,
+      lateMinutes: lateMinutes,
     );
 
     _records = [record, ..._records];
@@ -419,6 +537,7 @@ class AppController extends ChangeNotifier {
       settings: _settings,
       maxRepeats: location.maxRepeats,
     );
+    await _syncWidget();
     notifyListeners();
   }
 
@@ -448,7 +567,7 @@ class AppController extends ChangeNotifier {
       distanceMeters: simulatedDistance,
       timestamp: now,
       isSimulated: true,
-      note: 'تجربة محاكاة',
+      note: _settings.isEnglish ? 'Simulation test' : 'تجربة محاكاة',
     );
   }
 
@@ -470,6 +589,7 @@ class AppController extends ChangeNotifier {
       _pendingReminder = null;
       await _storage?.savePendingReminder(null);
     }
+    await _syncWidget();
     notifyListeners();
   }
 
@@ -486,6 +606,7 @@ class AppController extends ChangeNotifier {
       _pendingReminder = null;
       await _storage?.savePendingReminder(null);
     }
+    await _syncWidget();
     notifyListeners();
   }
 
@@ -521,6 +642,7 @@ class AppController extends ChangeNotifier {
       _pendingReminder = null;
       await _storage?.savePendingReminder(null);
     }
+    await _syncWidget();
     notifyListeners();
   }
 
@@ -528,22 +650,36 @@ class AppController extends ChangeNotifier {
     required AttendanceEventType eventType,
     WorkLocation? location,
     String? note,
+    String? photoPath,
   }) async {
     final now = DateTime.now();
     final loc = location ?? (_locations.isNotEmpty ? _locations.first : null);
+    final schedule = loc != null
+        ? loc.effectiveSchedule(_settings.globalSchedule)
+        : _settings.globalSchedule;
+    final lateMinutes = eventType == AttendanceEventType.enter
+        ? GeofenceEngine.calculateLateMinutes(
+            schedule: schedule,
+            timestamp: now,
+          )
+        : null;
+
     final record = AttendanceRecord(
       id: _uuid.v4(),
       locationId: loc?.id ?? 'manual',
-      locationName: loc?.name ?? 'تسجيل يدوي',
+      locationName: loc?.name ?? (_settings.isEnglish ? 'Manual' : 'تسجيل يدوي'),
       eventType: eventType,
       triggeredAt: now,
       confirmedAt: now,
       status: AttendanceStatus.confirmed,
       distanceMeters: loc != null ? distanceTo(loc) : null,
-      note: note ?? 'تسجيل يدوي',
+      note: note ?? (_settings.isEnglish ? 'Manual punch' : 'تسجيل يدوي'),
+      lateMinutes: lateMinutes,
+      photoPath: photoPath,
     );
     _records = [record, ..._records];
     await _storage?.saveRecords(_records);
+    await _syncWidget();
     notifyListeners();
   }
 
@@ -555,10 +691,11 @@ class AppController extends ChangeNotifier {
       _pendingReminder = null;
       await _storage?.savePendingReminder(null);
     }
+    await _syncWidget();
     notifyListeners();
   }
 
-  /// تعديل وقت البصمة (ووقت التأكيد والملاحظة والحالة) بعد تسجيلها.
+  /// تعديل وقت البصمة (ووقت التأكيد والملاحظة والصورة والحالة) بعد تسجيلها مع إعادة حساب التأخير.
   Future<void> updateRecord({
     required String recordId,
     required DateTime triggeredAt,
@@ -566,30 +703,89 @@ class AppController extends ChangeNotifier {
     AttendanceStatus? status,
     AttendanceEventType? eventType,
     String? note,
+    String? photoPath,
+    bool clearPhoto = false,
   }) async {
     final idx = _records.indexWhere((r) => r.id == recordId);
     if (idx < 0) return;
 
     final existing = _records[idx];
+    final nextEventType = eventType ?? existing.eventType;
     final nextStatus = status ?? existing.status;
     final nextConfirmedAt = nextStatus == AttendanceStatus.confirmed
         ? (confirmedAt ?? triggeredAt)
         : null;
 
+    final loc = _locations.where((l) => l.id == existing.locationId).firstOrNull;
+    final schedule = loc != null
+        ? loc.effectiveSchedule(_settings.globalSchedule)
+        : _settings.globalSchedule;
+    final nextLateMinutes =
+        (nextEventType == AttendanceEventType.enter && !existing.isSimulated)
+        ? GeofenceEngine.calculateLateMinutes(
+            schedule: schedule,
+            timestamp: triggeredAt,
+          )
+        : 0;
+
     final updated = existing.copyWith(
       triggeredAt: triggeredAt,
       confirmedAt: nextConfirmedAt,
       status: nextStatus,
-      eventType: eventType ?? existing.eventType,
+      eventType: nextEventType,
       note: note,
+      lateMinutes: nextLateMinutes,
+      photoPath: photoPath,
+      clearPhoto: clearPhoto,
     );
 
     final nextList = [..._records]..[idx] = updated;
     nextList.sort((a, b) => b.triggeredAt.compareTo(a.triggeredAt));
     _records = nextList;
     await _storage?.saveRecords(_records);
+    await _syncWidget();
     notifyListeners();
   }
+
+  // --- النسخ الاحتياطي والاستعادة (JSON) ---
+  Future<void> exportBackupJson() async {
+    _isBusy = true;
+    notifyListeners();
+    try {
+      await BackupService.exportAndShare(
+        locations: _locations,
+        records: _records,
+        settings: _settings,
+        isEn: _settings.isEnglish,
+      );
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<BackupData?> restoreBackupJson() async {
+    final data = await BackupService.pickAndReadBackup();
+    if (data == null) return null;
+
+    _locations = data.locations;
+    _records = data.records
+      ..sort((a, b) => b.triggeredAt.compareTo(a.triggeredAt));
+    _settings = data.settings;
+    _pendingReminder = null;
+
+    await _storage?.saveLocations(_locations);
+    await _storage?.saveRecords(_records);
+    await _storage?.saveSettings(_settings);
+    await _storage?.savePendingReminder(null);
+    await _syncNativeGeofences();
+    await _syncWidget();
+    notifyListeners();
+    return data;
+  }
+
+  Future<void> scheduleTestAlarm10s() =>
+      NotificationService.scheduleTestAlarm10s(settings: _settings);
 
   Future<void> exportRecordsCsv({
     List<AttendanceRecord>? subset,

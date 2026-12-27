@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -12,10 +13,60 @@ import '../widgets/shift_schedule_editor.dart';
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
+  Future<void> _showSetPinDialog(BuildContext context) async {
+    final controller = context.read<AppController>();
+    final isEn = AppStrings.of(context).isEn;
+    final pinCtrl = TextEditingController(
+      text: controller.settings.appLockPin ?? '',
+    );
+
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(isEn ? 'Set 4-Digit PIN' : 'تحديد رمز PIN (4 أرقام)'),
+        content: TextField(
+          controller: pinCtrl,
+          keyboardType: TextInputType.number,
+          obscureText: true,
+          maxLength: 4,
+          textAlign: TextAlign.center,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: InputDecoration(
+            hintText: '••••',
+            labelText: isEn ? 'PIN Code' : 'الرمز السري',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(isEn ? 'Cancel' : 'إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final v = pinCtrl.text.trim();
+              if (v.length == 4) {
+                Navigator.pop(ctx, v);
+              }
+            },
+            child: Text(isEn ? 'Save' : 'حفظ'),
+          ),
+        ],
+      ),
+    );
+    pinCtrl.dispose();
+
+    if (saved != null) {
+      await controller.updateSettings(
+        controller.settings.copyWith(appLockPin: saved, appLockEnabled: true),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
     final s = AppStrings.of(context);
+    final isEn = s.isEn;
     final settings = controller.settings;
     final perms = controller.permissions;
     final isAndroid = !kIsWeb && Platform.isAndroid;
@@ -60,7 +111,7 @@ class SettingsScreen extends StatelessWidget {
 
           const SizedBox(height: 18),
 
-          // --- أيام وساعات العمل والورديات ---
+          // --- أيام وساعات العمل والورديات والتقويم ---
           _SectionTitle(s.globalScheduleTitle),
           Card(
             child: Padding(
@@ -77,7 +128,7 @@ class SettingsScreen extends StatelessWidget {
 
           const SizedBox(height: 18),
 
-          // --- حساسية السياج والتنبيه ---
+          // --- حساسية السياج والتنبيه + اختبار المنبه ---
           _SectionTitle(s.sensitivitySectionTitle),
           Card(
             child: Padding(
@@ -135,6 +186,180 @@ class SettingsScreen extends StatelessWidget {
                       settings.copyWith(enableVibration: v),
                     ),
                   ),
+                  const Divider(height: 18),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.tonalIcon(
+                      onPressed: () async {
+                        await controller.scheduleTestAlarm10s();
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                isEn
+                                    ? 'Test alarm set! Lock your screen now — it will ring in 10 seconds.'
+                                    : 'تم ضبط الاختبار! اقفل الشاشة الآن وسيرنّ المنبه بعد 10 ثوانٍ.',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.alarm_add_rounded),
+                      label: Text(
+                        isEn
+                            ? 'Test Alarm in 10 Seconds'
+                            : 'اختبار المنبه بعد 10 ثواني',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
+          // --- الأمان وقفل التطبيق ---
+          _SectionTitle(isEn ? 'Security & App Lock' : 'الأمان وقفل التطبيق'),
+          Card(
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.lock_outline_rounded),
+                  title: Text(
+                    isEn ? 'Enable App Lock' : 'قفل التطبيق بالبصمة / PIN',
+                  ),
+                  subtitle: Text(
+                    isEn
+                        ? 'Protect your attendance log when opening the app'
+                        : 'حماية سجل حضورك عند فتح التطبيق',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  value: settings.appLockEnabled,
+                  onChanged: (v) {
+                    if (v &&
+                        (settings.appLockPin == null ||
+                            settings.appLockPin!.isEmpty)) {
+                      _showSetPinDialog(context);
+                    } else {
+                      controller.updateSettings(
+                        settings.copyWith(appLockEnabled: v),
+                      );
+                    }
+                  },
+                ),
+                if (settings.appLockEnabled) ...[
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    secondary: const Icon(Icons.fingerprint_rounded),
+                    title: Text(
+                      isEn ? 'Allow Fingerprint / Face' : 'السماح بالبصمة / الوجه',
+                    ),
+                    value: settings.useBiometrics,
+                    onChanged: (v) => controller.updateSettings(
+                      settings.copyWith(useBiometrics: v),
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.pin_rounded),
+                    title: Text(
+                      isEn ? 'Change 4-Digit PIN' : 'تغيير رمز PIN (4 أرقام)',
+                    ),
+                    trailing: Icon(
+                      isEn
+                          ? Icons.chevron_right_rounded
+                          : Icons.chevron_left_rounded,
+                    ),
+                    onTap: () => _showSetPinDialog(context),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
+          // --- النسخ الاحتياطي والاستعادة ---
+          _SectionTitle(
+            isEn ? 'Backup & Restore (JSON)' : 'النسخ الاحتياطي والاستعادة',
+          ),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    isEn
+                        ? 'Save all your work locations, shift calendars, and attendance logs into one JSON file or restore them on another phone.'
+                        : 'احفظ جميع مواقعك وجداول الورديات والتقويم والسجل في ملف JSON واحد أو استرجعها على أي موبايل آخر.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: controller.isBusy
+                              ? null
+                              : () async {
+                                  try {
+                                    await controller.exportBackupJson();
+                                  } catch (e) {
+                                    if (context.mounted) {
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(content: Text('$e')),
+                                      );
+                                    }
+                                  }
+                                },
+                          icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+                          label: Text(isEn ? 'Backup' : 'حفظ نسخة'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            try {
+                              final data = await controller.restoreBackupJson();
+                              if (data != null && context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      isEn
+                                          ? 'Restored ${data.locations.length} location(s) & ${data.records.length} record(s) ✓'
+                                          : 'تمت الاستعادة بنجاح (${data.locations.length} موقع، ${data.records.length} سجل) ✓',
+                                    ),
+                                  ),
+                                );
+                              }
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      isEn
+                                          ? 'Restore failed: $e'
+                                          : 'تعذّرت الاستعادة: $e',
+                                    ),
+                                  ),
+                                );
+                              }
+                            }
+                          },
+                          icon: const Icon(Icons.restore_rounded, size: 18),
+                          label: Text(isEn ? 'Restore' : 'استعادة'),
+                        ),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -191,7 +416,7 @@ class SettingsScreen extends StatelessWidget {
                   leading: const Icon(Icons.settings_rounded),
                   title: Text(s.openSystemSettings),
                   trailing: Icon(
-                    s.isEn
+                    isEn
                         ? Icons.chevron_right_rounded
                         : Icons.chevron_left_rounded,
                   ),

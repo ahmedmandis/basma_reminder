@@ -376,6 +376,22 @@ class ShiftScheduleEditor extends StatelessWidget {
             onChanged: (v) =>
                 onChanged(schedule.copyWith(bufferMinutesAfter: v.round())),
           ),
+          const Divider(height: 18),
+          Text(
+            isEn
+                ? 'Late grace period: ${schedule.graceMinutes} min'
+                : 'فترة السماح قبل احتساب التأخير: ${schedule.graceMinutes} دقيقة',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+          Slider(
+            value: schedule.graceMinutes.toDouble(),
+            min: 0,
+            max: 60,
+            divisions: 12,
+            label: s.minutesShort(schedule.graceMinutes),
+            onChanged: (v) =>
+                onChanged(schedule.copyWith(graceMinutes: v.round())),
+          ),
         ],
       ],
     );

@@ -144,6 +144,30 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ],
+            const SizedBox(height: 12),
+            _DayOffTodayCard(
+              isDayOff: controller.isDayOffToday,
+              isEn: isEn,
+              onToggle: () async {
+                await controller.toggleDayOffToday();
+                if (context.mounted) {
+                  final off = controller.isDayOffToday;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        off
+                            ? (isEn
+                                  ? "Today marked as Day Off — alerts paused"
+                                  : 'تم تفعيل «إجازة اليوم» — لن تصلك تنبيهات اليوم')
+                            : (isEn
+                                  ? 'Day Off cancelled — alerts resumed'
+                                  : 'تم إلغاء إجازة اليوم وعادت التنبيهات'),
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
             if (!controller.permissions.allCriticalGranted) ...[
               const SizedBox(height: 12),
               _PermissionBanner(
@@ -925,6 +949,63 @@ class _LocationLiveTile extends StatelessWidget {
                 ],
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DayOffTodayCard extends StatelessWidget {
+  final bool isDayOff;
+  final bool isEn;
+  final VoidCallback onToggle;
+
+  const _DayOffTodayCard({
+    required this.isDayOff,
+    required this.isEn,
+    required this.onToggle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = isDayOff ? Colors.blueGrey : AppColors.primary;
+    return Card(
+      color: isDayOff ? Colors.blueGrey.withValues(alpha: 0.12) : null,
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: color.withValues(alpha: 0.14),
+          foregroundColor: color,
+          child: Icon(
+            isDayOff ? Icons.beach_access_rounded : Icons.event_available_rounded,
+          ),
+        ),
+        title: Text(
+          isDayOff
+              ? (isEn ? 'Day Off Active Today' : 'اليوم محدّد كإجازة')
+              : (isEn ? 'Taking Today Off?' : 'إجازة اليوم / إذن طارئ'),
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+        ),
+        subtitle: Text(
+          isDayOff
+              ? (isEn
+                    ? 'Punch reminders are paused for today only.'
+                    : 'تنبيهات البصمة متوقفة لليوم فقط دون تعديل الجدول.')
+              : (isEn
+                    ? 'Pause reminders for today only'
+                    : 'أوقف تنبيهات النهاردة فقط بدون تعديل الجدول'),
+          style: const TextStyle(fontSize: 11.5),
+        ),
+        trailing: FilledButton.tonal(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 38),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+          ),
+          onPressed: onToggle,
+          child: Text(
+            isDayOff
+                ? (isEn ? 'Resume' : 'إلغاء')
+                : (isEn ? 'Day Off' : 'تفعيل'),
           ),
         ),
       ),

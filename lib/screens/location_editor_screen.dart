@@ -8,6 +8,7 @@ import '../l10n/app_strings.dart';
 import '../models/models.dart';
 import '../services/app_controller.dart';
 import '../services/geofence_engine.dart';
+import '../services/wifi_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/shift_schedule_editor.dart';
 
@@ -27,6 +28,7 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
   late final TextEditingController _nameCtrl;
   late final TextEditingController _latCtrl;
   late final TextEditingController _lngCtrl;
+  late final TextEditingController _wifiCtrl;
 
   late LatLng _selectedPoint;
   late double _radiusMeters;
@@ -67,6 +69,7 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
     _lngCtrl = TextEditingController(
       text: _selectedPoint.longitude.toStringAsFixed(6),
     );
+    _wifiCtrl = TextEditingController(text: existing?.wifiSsid ?? '');
 
     _radiusMeters =
         existing?.radiusMeters ?? controller.settings.defaultRadiusMeters;
@@ -93,8 +96,63 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
     _nameCtrl.dispose();
     _latCtrl.dispose();
     _lngCtrl.dispose();
+    _wifiCtrl.dispose();
     _mapController.dispose();
     super.dispose();
+  }
+
+  Future<void> _deleteCurrentLocation() async {
+    final existing = widget.existing;
+    if (existing == null) return;
+    final s = AppStrings.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(s.deleteLocationTitle),
+        content: Text(s.deleteLocationBody(existing.name)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(s.cancel),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(s.delete),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await context.read<AppController>().deleteLocation(existing.id);
+      if (mounted) Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _useCurrentWifi() async {
+    final isEn = AppStrings.of(context).isEn;
+    final ssid = await WifiService.getCurrentSsid();
+    if (!mounted) return;
+    if (ssid != null) {
+      setState(() => _wifiCtrl.text = ssid);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isEn ? 'Wi-Fi set to "$ssid" ✓' : 'تم حفظ شبكة Wi-Fi: «$ssid» ✓',
+          ),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isEn
+                ? 'Could not detect Wi-Fi name. Ensure Wi-Fi & Location are enabled.'
+                : 'تعذّر قراءة اسم الشبكة. تأكد من تشغيل Wi-Fi وصلاحية الموقع.',
+          ),
+        ),
+      );
+    }
   }
 
   void _updatePoint(LatLng point, {bool moveMap = false}) {
@@ -214,6 +272,7 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
       savedRadius = bounds.radiusMeters;
     }
 
+    final wifiTrimmed = _wifiCtrl.text.trim();
     final existing = widget.existing;
     final location = WorkLocation(
       id: existing?.id ?? const Uuid().v4(),
@@ -236,6 +295,7 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
           : null,
       currentlyInside: existing?.currentlyInside ?? false,
       lastTransitionAt: existing?.lastTransitionAt,
+      wifiSsid: wifiTrimmed.isEmpty ? null : wifiTrimmed,
     );
 
     await context.read<AppController>().saveLocation(location);
@@ -280,6 +340,15 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
           isEditing ? s.editLocationTitle : s.addLocationTitle,
           style: const TextStyle(fontWeight: FontWeight.w800),
         ),
+        actions: [
+          if (isEditing)
+            IconButton(
+              tooltip: s.delete,
+              color: AppColors.danger,
+              onPressed: _deleteCurrentLocation,
+              icon: const Icon(Icons.delete_outline_rounded),
+            ),
+        ],
       ),
       body: Form(
         key: _formKey,
@@ -904,12 +973,91 @@ class _LocationEditorScreenState extends State<LocationEditorScreen> {
               ),
             ),
 
+            const SizedBox(height: 16),
+
+            // --- شبكة Wi-Fi الشغل (اختياري لدقة أعلى داخل المباني) ---
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.wifi_rounded,
+                          color: AppColors.primary,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          isEn
+                              ? 'Workplace Wi-Fi (Optional)'
+                              : 'شبكة Wi-Fi العمل (اختياري)',
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      isEn
+                          ? 'Improves indoor accuracy when GPS signal is weak inside buildings.'
+                          : 'يساعد في رصد وصولك بدقة داخل المباني والمصانع عند ضعف إشارة GPS.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _wifiCtrl,
+                      decoration: InputDecoration(
+                        labelText: isEn
+                            ? 'Wi-Fi Name (SSID)'
+                            : 'اسم شبكة Wi-Fi (SSID)',
+                        hintText: isEn ? 'e.g. Company_Office' : 'مثال: Office_WiFi',
+                        prefixIcon: const Icon(Icons.router_rounded),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: _useCurrentWifi,
+                        icon: const Icon(Icons.wifi_find_rounded, size: 18),
+                        label: Text(
+                          isEn
+                              ? 'Use Current Wi-Fi Network'
+                              : 'استخدام شبكة Wi-Fi الحالية',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
             const SizedBox(height: 22),
             FilledButton.icon(
               onPressed: _save,
               icon: const Icon(Icons.save_rounded),
               label: Text(isEditing ? s.saveChanges : s.saveAndEnable),
             ),
+            if (isEditing) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.danger,
+                  side: const BorderSide(color: AppColors.danger),
+                ),
+                onPressed: _deleteCurrentLocation,
+                icon: const Icon(Icons.delete_outline_rounded),
+                label: Text(isEn ? 'Delete Work Location' : 'حذف موقع العمل'),
+              ),
+            ],
           ],
         ),
       ),

@@ -323,4 +323,31 @@ class GeofenceEngine {
     }
     return (shouldAlert: true, reason: null);
   }
+
+  /// يحسب عدد دقائق التأخير عند بصمة الحضور فقط (بعد خصم فترة السماح `graceMinutes`).
+  /// يُرجع `0` إذا كان الحضور في الموعد أو داخل فترة السماح، أو `null` إذا كان اليوم إجازة/خارج الجدول.
+  static int? calculateLateMinutes({
+    required WorkSchedule schedule,
+    required DateTime timestamp,
+  }) {
+    final todayAssign = schedule.assignmentForDate(timestamp);
+    if (todayAssign != null && todayAssign.isDayOff) {
+      return null;
+    }
+
+    final shift = schedule.currentShiftAt(timestamp, includeBuffers: true);
+    if (shift == null) return null;
+
+    final nowMinutes = timestamp.hour * 60 + timestamp.minute;
+    final startMinutes = shift.startMinutesOfDay;
+
+    var diff = nowMinutes - startMinutes;
+    // معالجة الوردية الليلية التي تبدأ قبل منتصف الليل وتصل بعده.
+    if (shift.crossesMidnight && nowMinutes < startMinutes && diff < -720) {
+      diff = (nowMinutes + 1440) - startMinutes;
+    }
+
+    if (diff <= schedule.graceMinutes) return 0;
+    return diff;
+  }
 }

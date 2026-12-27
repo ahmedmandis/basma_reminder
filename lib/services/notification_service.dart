@@ -401,6 +401,48 @@ class NotificationService {
     } catch (_) {}
   }
 
+  /// اختبار المنبه بعد 10 ثوانٍ للتأكد من أن الهاتف لا يكتمه والشاشة مغلقة.
+  static Future<void> scheduleTestAlarm10s({
+    required AppSettings settings,
+  }) async {
+    await initialize();
+    final isEn = settings.isEnglish;
+    final details = _buildDetails(
+      isAlarm: true,
+      enableSound: settings.enableSound,
+      enableVibration: settings.enableVibration,
+      isEn: isEn,
+    );
+    final scheduled = tz.TZDateTime.now(
+      tz.local,
+    ).add(const Duration(seconds: 10));
+    final title = isEn
+        ? '⏰ Basmati Test Alarm (10s)'
+        : '⏰ اختبار منبه بصمتي (10 ثواني)';
+    final body = isEn
+        ? 'If you hear this with your screen locked, alarms work properly ✓'
+        : 'لو سمعت الصوت ده والشاشة مقفولة، يبقى المنبه شغال بنجاح ✓';
+    try {
+      await _plugin.zonedSchedule(
+        id: 9900,
+        scheduledDate: scheduled,
+        notificationDetails: details,
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        title: title,
+        body: body,
+      );
+    } catch (_) {
+      await _plugin.zonedSchedule(
+        id: 9900,
+        scheduledDate: scheduled,
+        notificationDetails: details,
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        title: title,
+        body: body,
+      );
+    }
+  }
+
   /// يتعامل مع ضغطات الإشعارات حتى لو كان التطبيق مغلقاً بالكامل.
   static Future<void> handleActionFromIsolate(
     NotificationResponse response,

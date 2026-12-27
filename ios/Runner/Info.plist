@@ -14,6 +14,12 @@
 	<string>يحتاج التطبيق إلى صلاحية الموقع دائماً ليذكّرك بالبصمة فور وصولك أو مغادرتك للعمل حتى والتطبيق مغلق.</string>
 	<key>NSLocationAlwaysUsageDescription</key>
 	<string>يحتاج التطبيق إلى صلاحية الموقع في الخلفية لتشغيل السياج الجغرافي وتنبيهات البصمة.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>يستخدم التطبيق بصمة الوجه لفتح سجل الحضور وحمايته.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>يستخدم التطبيق الكاميرا فقط عند رغبتك في إرفاق صورة إثبات مع البصمة.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>يستخدم التطبيق مكتبة الصور لاختيار صورة إثبات للبصمة اختيارياً.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>

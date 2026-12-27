@@ -84,6 +84,13 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
       }
 
       final recordId = const Uuid().v4();
+      final int? lateMinutes = resolvedEvent == AttendanceEventType.enter
+          ? GeofenceEngine.calculateLateMinutes(
+              schedule: loc.effectiveSchedule(settings.globalSchedule),
+              timestamp: now,
+            )
+          : null;
+
       final record = AttendanceRecord(
         id: recordId,
         locationId: loc.id,
@@ -92,6 +99,7 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
         triggeredAt: now,
         status: AttendanceStatus.pending,
         distanceMeters: distance,
+        lateMinutes: lateMinutes,
       );
       await storage.upsertRecord(record);
 

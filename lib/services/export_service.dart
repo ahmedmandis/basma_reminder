@@ -13,8 +13,8 @@ class ExportService {
     buffer.write('\uFEFF');
     buffer.writeln(
       isEn
-          ? 'Date,Time,Location,Event,Status,Confirmed At,Distance (m),Simulated,Notes'
-          : 'التاريخ,الوقت,الموقع,نوع الحدث,الحالة,وقت تأكيد البصمة,المسافة (متر),محاكاة,ملاحظات',
+          ? 'Date,Time,Location,Event,Status,Confirmed At,Late (min),Distance (m),Simulated,Notes'
+          : 'التاريخ,الوقت,الموقع,نوع الحدث,الحالة,وقت تأكيد البصمة,دقائق التأخير,المسافة (متر),محاكاة,ملاحظات',
     );
 
     final sorted = [...records]
@@ -26,6 +26,9 @@ class ExportService {
       final confirmTime = r.confirmedAt != null
           ? formatTime12(r.confirmedAt!, isEn: isEn)
           : '-';
+      final late = (r.lateMinutes != null && r.lateMinutes! > 0)
+          ? r.lateMinutes.toString()
+          : '0';
       final dist = r.distanceMeters != null
           ? r.distanceMeters!.round().toString()
           : '-';
@@ -40,6 +43,7 @@ class ExportService {
           _escape(r.eventType.shortLabel(isEn: isEn)),
           _escape(r.status.label(isEn: isEn)),
           _escape(confirmTime),
+          _escape(late),
           _escape(dist),
           _escape(sim),
           _escape(note),

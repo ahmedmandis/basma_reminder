@@ -6,7 +6,7 @@ import '../models/models.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 
-/// تقويم تفاعلي لتحديد مدى أيام الورديات (مثلاً من 1 إلى 7 صباحية، من 8 إلى 14 ليلية، أو إجازة).
+/// تقويم تفاعلي لتحديد مدى أيام الورديات + مولّد تدوير تلقائي (Auto-Rotation).
 class ShiftCalendarWidget extends StatefulWidget {
   final WorkSchedule schedule;
   final ValueChanged<WorkSchedule> onChanged;
@@ -16,6 +16,40 @@ class ShiftCalendarWidget extends StatefulWidget {
     required this.schedule,
     required this.onChanged,
   });
+
+  /// يولّد تعيينات تدوير ورديات تلقائي انطلاقاً من [startDate] لعدد [totalDays].
+  /// عناصر [pattern]: `0..2` = رقم الوردية، `-1` = إجازة (Day Off).
+  static List<ShiftAssignment> buildRotationAssignments({
+    required DateTime startDate,
+    required int totalDays,
+    required List<int> pattern,
+  }) {
+    if (pattern.isEmpty || totalDays <= 0) return const [];
+    final base = DateTime(startDate.year, startDate.month, startDate.day);
+    final result = <ShiftAssignment>[];
+
+    int i = 0;
+    while (i < totalDays) {
+      final shiftIdx = pattern[i % pattern.length];
+      final runStart = base.add(Duration(days: i));
+      int runEndIdx = i;
+      while (runEndIdx + 1 < totalDays &&
+          pattern[(runEndIdx + 1) % pattern.length] == shiftIdx) {
+        runEndIdx++;
+      }
+      final runEnd = base.add(Duration(days: runEndIdx));
+      result.add(
+        ShiftAssignment(
+          id: const Uuid().v4(),
+          startDate: runStart,
+          endDate: runEnd,
+          shiftIndex: shiftIdx,
+        ),
+      );
+      i = runEndIdx + 1;
+    }
+    return result;
+  }
 
   @override
   State<ShiftCalendarWidget> createState() => _ShiftCalendarWidgetState();
@@ -118,6 +152,185 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
     return !day.isBefore(start) && !day.isAfter(end);
   }
 
+  Future<void> _showAutoRotationSheet(BuildContext context) async {
+    final isEn = AppStrings.of(context).isEn;
+    final isTwo = widget.schedule.shiftSystem == ShiftSystem.twoShifts12h;
+    DateTime startDate = DateTime.now();
+    int totalDays = 30;
+    int presetIndex = 0;
+
+    final presets = isTwo
+        ? <({String label, List<int> pattern})>[
+            (
+              label: isEn ? '2 Day / 2 Night / 2 Off' : '2 نهار / 2 ليل / 2 إجازة',
+              pattern: [0, 0, 1, 1, -1, -1],
+            ),
+            (
+              label: isEn ? '4 Work (Day) / 2 Off' : '4 عمل (نهار) / 2 راحة',
+              pattern: [0, 0, 0, 0, -1, -1],
+            ),
+            (
+              label: isEn ? '7 Day / 7 Night' : 'أسبوع نهار / أسبوع ليل',
+              pattern: [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1],
+            ),
+          ]
+        : <({String label, List<int> pattern})>[
+            (
+              label: isEn
+                  ? '2 Morn / 2 Eve / 2 Night / 2 Off'
+                  : '2 صباحي / 2 مسائي / 2 ليلي / 2 إجازة',
+              pattern: [0, 0, 1, 1, 2, 2, -1, -1],
+            ),
+            (
+              label: isEn
+                  ? 'Week Morn / Week Eve / Week Night'
+                  : 'أسبوع صباحي / أسبوع مسائي / أسبوع ليلي',
+              pattern: [
+                0, 0, 0, 0, 0, 0, 0,
+                1, 1, 1, 1, 1, 1, 1,
+                2, 2, 2, 2, 2, 2, 2,
+              ],
+            ),
+            (
+              label: isEn ? '4 Morning / 2 Off' : '4 صباحي / 2 راحة',
+              pattern: [0, 0, 0, 0, -1, -1],
+            ),
+          ];
+
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                isEn ? 'Auto-Rotation Generator' : 'تدوير الورديات التلقائي',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                isEn
+                    ? 'Fill your calendar automatically with a repeating shift cycle.'
+                    : 'املأ التقويم تلقائياً بنمط تدوير ورديات متكرر بضغطة زر.',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 14),
+              ...List.generate(presets.length, (i) {
+                final selected = presetIndex == i;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: BorderSide(
+                        color: selected
+                            ? AppColors.primary
+                            : Colors.grey.shade300,
+                        width: selected ? 1.6 : 1,
+                      ),
+                    ),
+                    tileColor: selected
+                        ? AppColors.primary.withValues(alpha: 0.08)
+                        : null,
+                    leading: Icon(
+                      selected
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_off_rounded,
+                      color: selected ? AppColors.primary : Colors.grey,
+                    ),
+                    title: Text(
+                      presets[i].label,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    onTap: () => setModalState(() => presetIndex = i),
+                  ),
+                );
+              }),
+              const SizedBox(height: 6),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: startDate,
+                          firstDate: DateTime(2024),
+                          lastDate: DateTime(2030),
+                        );
+                        if (picked != null) {
+                          setModalState(() => startDate = picked);
+                        }
+                      },
+                      icon: const Icon(Icons.calendar_today_rounded, size: 17),
+                      label: Text(
+                        '${isEn ? 'From' : 'من'}: ${formatIsoDateKey(startDate)}',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  DropdownButton<int>(
+                    value: totalDays,
+                    items: [14, 30, 60, 90, 180]
+                        .map(
+                          (d) => DropdownMenuItem(
+                            value: d,
+                            child: Text(isEn ? '$d days' : '$d يوم'),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setModalState(() => totalDays = v);
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: () {
+                  final generated = ShiftCalendarWidget.buildRotationAssignments(
+                    startDate: startDate,
+                    totalDays: totalDays,
+                    pattern: presets[presetIndex].pattern,
+                  );
+                  widget.onChanged(
+                    widget.schedule.copyWith(
+                      calendarAssignments: [
+                        ...widget.schedule.calendarAssignments,
+                        ...generated,
+                      ],
+                    ),
+                  );
+                  Navigator.pop(ctx);
+                },
+                icon: const Icon(Icons.auto_awesome_rounded),
+                label: Text(
+                  isEn
+                      ? 'Generate $totalDays Days'
+                      : 'ملء التقويم ($totalDays يوم)',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
@@ -176,6 +389,19 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
                   ),
                 ),
               ),
+              if (widget.schedule.shiftSystem != ShiftSystem.fixed)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () => _showAutoRotationSheet(context),
+                  icon: const Icon(Icons.auto_awesome_rounded, size: 15),
+                  label: Text(
+                    isEn ? 'Auto-Rotate' : 'تدوير تلقائي',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 4),

@@ -12,6 +12,7 @@ import 'screens/settings_screen.dart';
 import 'services/app_controller.dart';
 import 'services/storage_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/lock_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -115,6 +116,7 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   int _currentIndex = 0;
+  bool _unlocked = false;
 
   @override
   void initState() {
@@ -130,7 +132,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.paused) {
+      if (mounted) setState(() => _unlocked = false);
+    } else if (state == AppLifecycleState.resumed) {
       context.read<AppController>().reloadFromDisk();
     }
   }
@@ -141,6 +145,16 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final controller = context.watch<AppController>();
+    final settings = controller.settings;
+    if (settings.appLockEnabled && !_unlocked) {
+      return LockScreen(
+        pin: settings.appLockPin,
+        useBiometrics: settings.useBiometrics,
+        onUnlocked: () => setState(() => _unlocked = true),
+      );
+    }
+
     final s = AppStrings.of(context);
     final pages = [
       HomeScreen(onNavigateTab: _navigateToTab),

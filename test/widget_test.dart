@@ -1,10 +1,14 @@
 import 'package:basma_reminder/main.dart';
 import 'package:basma_reminder/models/models.dart';
 import 'package:basma_reminder/services/app_controller.dart';
+import 'package:basma_reminder/services/backup_service.dart';
 import 'package:basma_reminder/services/export_service.dart';
 import 'package:basma_reminder/services/geofence_engine.dart';
 import 'package:basma_reminder/services/storage_service.dart';
+import 'package:basma_reminder/services/wifi_service.dart';
+import 'package:basma_reminder/widgets/shift_calendar_widget.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Scrollable;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -366,6 +370,12 @@ void main() {
       expect(find.text('المواقع'), findsOneWidget);
       expect(find.text('السجل'), findsOneWidget);
       expect(find.text('الإعدادات'), findsOneWidget);
+      expect(find.text('إجازة اليوم / إذن طارئ'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('لم تُضف موقع العمل بعد'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('لم تُضف موقع العمل بعد'), findsOneWidget);
     });
 
@@ -392,7 +402,102 @@ void main() {
       expect(find.text('Locations'), findsOneWidget);
       expect(find.text('History'), findsOneWidget);
       expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Taking Today Off?'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('No work location added yet'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('No work location added yet'), findsOneWidget);
+    });
+  });
+
+  group('v1.2.0 features', () {
+    test('calculates late arrival minutes respecting grace period', () {
+      final schedule = WorkSchedule.egyptDefault().copyWith(graceMinutes: 15);
+      // الأحد 08:12 -> داخل فترة السماح (15 د) -> منتظم (0)
+      expect(
+        GeofenceEngine.calculateLateMinutes(
+          schedule: schedule,
+          timestamp: DateTime(2026, 12, 27, 8, 12),
+        ),
+        0,
+      );
+      // الأحد 08:25 -> متأخر 25 دقيقة
+      expect(
+        GeofenceEngine.calculateLateMinutes(
+          schedule: schedule,
+          timestamp: DateTime(2026, 12, 27, 8, 25),
+        ),
+        25,
+      );
+    });
+
+    test('generates auto-rotation assignments cleanly', () {
+      final list = ShiftCalendarWidget.buildRotationAssignments(
+        startDate: DateTime(2026, 12, 1),
+        totalDays: 8,
+        pattern: [0, 0, 1, 1, 2, 2, -1, -1],
+      );
+      expect(list.length, 4);
+      expect(list[0].shiftIndex, 0);
+      expect(list[0].dayCount, 2);
+      expect(list[3].isDayOff, isTrue);
+      expect(list[3].dayCount, 2);
+    });
+
+    test('normalizes and matches workplace Wi-Fi SSID safely', () {
+      expect(WifiService.normalizeSsid('<unknown ssid>'), isNull);
+      expect(WifiService.normalizeSsid('"Office_WiFi"'), 'Office_WiFi');
+      expect(WifiService.matches('"office_wifi"', 'Office_WiFi'), isTrue);
+      expect(WifiService.matches('Home_Net', 'Office_WiFi'), isFalse);
+    });
+
+    test('round-trips full JSON backup cleanly', () {
+      final settings = AppSettings.defaults().copyWith(
+        appLockEnabled: true,
+        appLockPin: '1234',
+        languageCode: 'en',
+      );
+      final encoded = BackupService.encodeBackup(
+        locations: const [
+          WorkLocation(
+            id: 'hq',
+            name: 'HQ',
+            latitude: 30.04,
+            longitude: 31.23,
+            wifiSsid: 'HQ_5G',
+          ),
+        ],
+        records: [
+          AttendanceRecord(
+            id: 'r1',
+            locationId: 'hq',
+            locationName: 'HQ',
+            eventType: AttendanceEventType.enter,
+            triggeredAt: DateTime(2026, 12, 27, 8, 25),
+            status: AttendanceStatus.confirmed,
+            lateMinutes: 25,
+          ),
+        ],
+        settings: settings,
+      );
+      final decoded = BackupData.fromJsonString(encoded);
+      expect(decoded.locations.single.wifiSsid, 'HQ_5G');
+      expect(decoded.records.single.lateMinutes, 25);
+      expect(decoded.settings.appLockPin, '1234');
+      expect(decoded.settings.languageCode, 'en');
+    });
+
+    test('toggles Day Off Today cleanly', () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final controller = AppController(storage);
+      expect(controller.isDayOffToday, isFalse);
+      await controller.toggleDayOffToday();
+      expect(controller.isDayOffToday, isTrue);
+      await controller.toggleDayOffToday();
+      expect(controller.isDayOffToday, isFalse);
     });
   });
 }

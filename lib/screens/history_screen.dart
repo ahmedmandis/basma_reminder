@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -17,6 +20,7 @@ class HistoryScreen extends StatefulWidget {
 class _HistoryScreenState extends State<HistoryScreen> {
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month);
   bool _includeSimulated = true;
+  final ImagePicker _picker = ImagePicker();
 
   void _shiftMonth(int delta) {
     setState(() {
@@ -27,13 +31,65 @@ class _HistoryScreenState extends State<HistoryScreen> {
     });
   }
 
+  Future<String?> _pickProofPhoto(BuildContext ctx) async {
+    final isEn = AppStrings.of(ctx).isEn;
+    final source = await showModalBottomSheet<ImageSource>(
+      context: ctx,
+      showDragHandle: true,
+      builder: (sheetCtx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_rounded),
+              title: Text(isEn ? 'Take Photo' : 'التقاط صورة بالكاميرا'),
+              onTap: () => Navigator.pop(sheetCtx, ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_rounded),
+              title: Text(isEn ? 'Choose from Gallery' : 'اختيار من المعرض'),
+              onTap: () => Navigator.pop(sheetCtx, ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null) return null;
+    try {
+      final file = await _picker.pickImage(
+        source: source,
+        maxWidth: 1280,
+        imageQuality: 80,
+      );
+      return file?.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _previewPhoto(BuildContext context, String path) {
+    final file = File(path);
+    if (!file.existsSync()) return;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        clipBehavior: Clip.antiAlias,
+        child: InteractiveViewer(
+          child: Image.file(file, fit: BoxFit.contain),
+        ),
+      ),
+    );
+  }
+
   Future<void> _showManualPunchSheet(BuildContext context) async {
     final controller = context.read<AppController>();
     final s = AppStrings.of(context);
+    final isEn = s.isEn;
     AttendanceEventType eventType = AttendanceEventType.enter;
     WorkLocation? selectedLoc = controller.locations.isNotEmpty
         ? controller.locations.first
         : null;
+    String? photoPath;
     final noteCtrl = TextEditingController();
 
     await showModalBottomSheet<void>(
@@ -48,77 +104,119 @@ class _HistoryScreenState extends State<HistoryScreen> {
             20,
             MediaQuery.of(ctx).viewInsets.bottom + 24,
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                s.manualPunchTitle,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 14),
-              SegmentedButton<AttendanceEventType>(
-                segments: [
-                  ButtonSegment(
-                    value: AttendanceEventType.enter,
-                    label: Text(s.checkInPunch),
-                    icon: const Icon(Icons.login_rounded),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  s.manualPunchTitle,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
                   ),
-                  ButtonSegment(
-                    value: AttendanceEventType.exit,
-                    label: Text(s.checkOutPunch),
-                    icon: const Icon(Icons.logout_rounded),
+                ),
+                const SizedBox(height: 14),
+                SegmentedButton<AttendanceEventType>(
+                  segments: [
+                    ButtonSegment(
+                      value: AttendanceEventType.enter,
+                      label: Text(s.checkInPunch),
+                      icon: const Icon(Icons.login_rounded),
+                    ),
+                    ButtonSegment(
+                      value: AttendanceEventType.exit,
+                      label: Text(s.checkOutPunch),
+                      icon: const Icon(Icons.logout_rounded),
+                    ),
+                  ],
+                  selected: {eventType},
+                  onSelectionChanged: (sel) =>
+                      setModalState(() => eventType = sel.first),
+                ),
+                if (controller.locations.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<WorkLocation>(
+                    initialValue: selectedLoc,
+                    decoration: InputDecoration(
+                      labelText: s.locationDropdownLabel,
+                    ),
+                    items: controller.locations
+                        .map(
+                          (loc) => DropdownMenuItem(
+                            value: loc,
+                            child: Text(loc.name),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) => setModalState(() => selectedLoc = v),
                   ),
                 ],
-                selected: {eventType},
-                onSelectionChanged: (sel) =>
-                    setModalState(() => eventType = sel.first),
-              ),
-              if (controller.locations.isNotEmpty) ...[
                 const SizedBox(height: 12),
-                DropdownButtonFormField<WorkLocation>(
-                  initialValue: selectedLoc,
+                TextField(
+                  controller: noteCtrl,
                   decoration: InputDecoration(
-                    labelText: s.locationDropdownLabel,
+                    labelText: s.noteOptionalLabel,
+                    hintText: s.noteHint,
                   ),
-                  items: controller.locations
-                      .map(
-                        (loc) => DropdownMenuItem(
-                          value: loc,
-                          child: Text(loc.name),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final p = await _pickProofPhoto(ctx);
+                          if (p != null) setModalState(() => photoPath = p);
+                        },
+                        icon: const Icon(Icons.attach_file_rounded, size: 18),
+                        label: Text(
+                          photoPath != null
+                              ? (isEn ? 'Change Photo' : 'تغيير الصورة')
+                              : (isEn ? 'Attach Photo' : 'إرفاق صورة'),
                         ),
-                      )
-                      .toList(),
-                  onChanged: (v) => setModalState(() => selectedLoc = v),
+                      ),
+                    ),
+                    if (photoPath != null) ...[
+                      const SizedBox(width: 8),
+                      IconButton(
+                        color: AppColors.danger,
+                        onPressed: () => setModalState(() => photoPath = null),
+                        icon: const Icon(Icons.delete_outline_rounded),
+                      ),
+                    ],
+                  ],
+                ),
+                if (photoPath != null && File(photoPath!).existsSync()) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.file(
+                      File(photoPath!),
+                      height: 110,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () async {
+                    await controller.addManualPunch(
+                      eventType: eventType,
+                      location: selectedLoc,
+                      note: noteCtrl.text.trim().isEmpty
+                          ? null
+                          : noteCtrl.text.trim(),
+                      photoPath: photoPath,
+                    );
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  icon: const Icon(Icons.fingerprint_rounded),
+                  label: Text(s.savePunchBtn),
                 ),
               ],
-              const SizedBox(height: 12),
-              TextField(
-                controller: noteCtrl,
-                decoration: InputDecoration(
-                  labelText: s.noteOptionalLabel,
-                  hintText: s.noteHint,
-                ),
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: () async {
-                  await controller.addManualPunch(
-                    eventType: eventType,
-                    location: selectedLoc,
-                    note: noteCtrl.text.trim().isEmpty
-                        ? null
-                        : noteCtrl.text.trim(),
-                  );
-                  if (ctx.mounted) Navigator.pop(ctx);
-                },
-                icon: const Icon(Icons.fingerprint_rounded),
-                label: Text(s.savePunchBtn),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -126,7 +224,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
     noteCtrl.dispose();
   }
 
-  /// نافذة تعديل وقت البصمة (التاريخ + الساعة + النوع + الحالة + الملاحظة) بعد تسجيلها.
+  /// نافذة تعديل وقت البصمة (التاريخ + الساعة + النوع + الحالة + الملاحظة + الصورة).
   Future<void> _showEditRecordSheet(
     BuildContext context,
     AttendanceRecord record,
@@ -138,6 +236,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
     DateTime editedTime = record.triggeredAt;
     AttendanceEventType eventType = record.eventType;
     AttendanceStatus status = record.status;
+    String? photoPath = record.photoPath;
+    bool clearedPhoto = false;
     final noteCtrl = TextEditingController(text: record.note ?? '');
 
     await showModalBottomSheet<void>(
@@ -152,172 +252,229 @@ class _HistoryScreenState extends State<HistoryScreen> {
             20,
             MediaQuery.of(ctx).viewInsets.bottom + 24,
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.edit_calendar_rounded, color: AppColors.primary),
-                  const SizedBox(width: 8),
-                  Text(
-                    isEn ? 'Edit Punch Time' : 'تعديل وقت البصمة',
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.edit_calendar_rounded,
+                      color: AppColors.primary,
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                record.locationName,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () async {
-                        final pickedDate = await showDatePicker(
-                          context: ctx,
-                          initialDate: editedTime,
-                          firstDate: DateTime(2020),
-                          lastDate: DateTime.now().add(
-                            const Duration(days: 30),
-                          ),
-                        );
-                        if (pickedDate == null) return;
-                        setModalState(() {
-                          editedTime = DateTime(
-                            pickedDate.year,
-                            pickedDate.month,
-                            pickedDate.day,
-                            editedTime.hour,
-                            editedTime.minute,
-                          );
-                        });
-                      },
-                      icon: const Icon(Icons.calendar_today_rounded, size: 18),
-                      label: Text(
-                        formatIsoDateKey(editedTime),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                    const SizedBox(width: 8),
+                    Text(
+                      isEn ? 'Edit Punch Time' : 'تعديل وقت البصمة',
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () async {
-                        final pickedTime = await showTimePicker(
-                          context: ctx,
-                          initialTime: TimeOfDay.fromDateTime(editedTime),
-                        );
-                        if (pickedTime == null) return;
-                        setModalState(() {
-                          editedTime = DateTime(
-                            editedTime.year,
-                            editedTime.month,
-                            editedTime.day,
-                            pickedTime.hour,
-                            pickedTime.minute,
-                          );
-                        });
-                      },
-                      icon: const Icon(Icons.access_time_rounded, size: 18),
-                      label: Text(
-                        formatTime12(editedTime, isEn: isEn),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              SegmentedButton<AttendanceEventType>(
-                segments: [
-                  ButtonSegment(
-                    value: AttendanceEventType.enter,
-                    label: Text(s.checkInPunch),
-                    icon: const Icon(Icons.login_rounded),
-                  ),
-                  ButtonSegment(
-                    value: AttendanceEventType.exit,
-                    label: Text(s.checkOutPunch),
-                    icon: const Icon(Icons.logout_rounded),
-                  ),
-                ],
-                selected: {eventType},
-                onSelectionChanged: (sel) =>
-                    setModalState(() => eventType = sel.first),
-              ),
-              const SizedBox(height: 12),
-              SegmentedButton<AttendanceStatus>(
-                segments: [
-                  ButtonSegment(
-                    value: AttendanceStatus.confirmed,
-                    label: Text(s.confirmedStat),
-                    icon: const Icon(Icons.check_circle_outline_rounded),
-                  ),
-                  ButtonSegment(
-                    value: AttendanceStatus.pending,
-                    label: Text(s.pendingStat),
-                    icon: const Icon(Icons.hourglass_empty_rounded),
-                  ),
-                ],
-                selected: {
-                  status == AttendanceStatus.dismissed
-                      ? AttendanceStatus.pending
-                      : status,
-                },
-                onSelectionChanged: (sel) =>
-                    setModalState(() => status = sel.first),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: noteCtrl,
-                decoration: InputDecoration(
-                  labelText: s.noteOptionalLabel,
-                  hintText: s.noteHint,
+                  ],
                 ),
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: () async {
-                  final trimmedNote = noteCtrl.text.trim();
-                  await controller.updateRecord(
-                    recordId: record.id,
-                    triggeredAt: editedTime,
-                    confirmedAt: status == AttendanceStatus.confirmed
-                        ? editedTime
-                        : null,
-                    status: status,
-                    eventType: eventType,
-                    note: trimmedNote.isEmpty ? null : trimmedNote,
-                  );
-                  if (ctx.mounted) {
-                    Navigator.pop(ctx);
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          isEn
-                              ? 'Punch time updated ✓'
-                              : 'تم تعديل وقت البصمة بنجاح ✓',
+                const SizedBox(height: 6),
+                Text(
+                  record.locationName,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final pickedDate = await showDatePicker(
+                            context: ctx,
+                            initialDate: editedTime,
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime.now().add(
+                              const Duration(days: 30),
+                            ),
+                          );
+                          if (pickedDate == null) return;
+                          setModalState(() {
+                            editedTime = DateTime(
+                              pickedDate.year,
+                              pickedDate.month,
+                              pickedDate.day,
+                              editedTime.hour,
+                              editedTime.minute,
+                            );
+                          });
+                        },
+                        icon: const Icon(
+                          Icons.calendar_today_rounded,
+                          size: 18,
+                        ),
+                        label: Text(
+                          formatIsoDateKey(editedTime),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final pickedTime = await showTimePicker(
+                            context: ctx,
+                            initialTime: TimeOfDay.fromDateTime(editedTime),
+                          );
+                          if (pickedTime == null) return;
+                          setModalState(() {
+                            editedTime = DateTime(
+                              editedTime.year,
+                              editedTime.month,
+                              editedTime.day,
+                              pickedTime.hour,
+                              pickedTime.minute,
+                            );
+                          });
+                        },
+                        icon: const Icon(Icons.access_time_rounded, size: 18),
+                        label: Text(
+                          formatTime12(editedTime, isEn: isEn),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                SegmentedButton<AttendanceEventType>(
+                  segments: [
+                    ButtonSegment(
+                      value: AttendanceEventType.enter,
+                      label: Text(s.checkInPunch),
+                      icon: const Icon(Icons.login_rounded),
+                    ),
+                    ButtonSegment(
+                      value: AttendanceEventType.exit,
+                      label: Text(s.checkOutPunch),
+                      icon: const Icon(Icons.logout_rounded),
+                    ),
+                  ],
+                  selected: {eventType},
+                  onSelectionChanged: (sel) =>
+                      setModalState(() => eventType = sel.first),
+                ),
+                const SizedBox(height: 12),
+                SegmentedButton<AttendanceStatus>(
+                  segments: [
+                    ButtonSegment(
+                      value: AttendanceStatus.confirmed,
+                      label: Text(s.confirmedStat),
+                      icon: const Icon(Icons.check_circle_outline_rounded),
+                    ),
+                    ButtonSegment(
+                      value: AttendanceStatus.pending,
+                      label: Text(s.pendingStat),
+                      icon: const Icon(Icons.hourglass_empty_rounded),
+                    ),
+                  ],
+                  selected: {
+                    status == AttendanceStatus.dismissed
+                        ? AttendanceStatus.pending
+                        : status,
+                  },
+                  onSelectionChanged: (sel) =>
+                      setModalState(() => status = sel.first),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: noteCtrl,
+                  decoration: InputDecoration(
+                    labelText: s.noteOptionalLabel,
+                    hintText: s.noteHint,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final p = await _pickProofPhoto(ctx);
+                          if (p != null) {
+                            setModalState(() {
+                              photoPath = p;
+                              clearedPhoto = false;
+                            });
+                          }
+                        },
+                        icon: const Icon(Icons.photo_camera_rounded, size: 18),
+                        label: Text(
+                          photoPath != null
+                              ? (isEn ? 'Change Photo' : 'تغيير الصورة')
+                              : (isEn ? 'Attach Photo' : 'إرفاق صورة'),
+                        ),
+                      ),
+                    ),
+                    if (photoPath != null) ...[
+                      const SizedBox(width: 8),
+                      IconButton(
+                        color: AppColors.danger,
+                        onPressed: () => setModalState(() {
+                          photoPath = null;
+                          clearedPhoto = true;
+                        }),
+                        icon: const Icon(Icons.delete_outline_rounded),
+                      ),
+                    ],
+                  ],
+                ),
+                if (photoPath != null && File(photoPath!).existsSync()) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.file(
+                      File(photoPath!),
+                      height: 110,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: () async {
+                    final trimmedNote = noteCtrl.text.trim();
+                    await controller.updateRecord(
+                      recordId: record.id,
+                      triggeredAt: editedTime,
+                      confirmedAt: status == AttendanceStatus.confirmed
+                          ? editedTime
+                          : null,
+                      status: status,
+                      eventType: eventType,
+                      note: trimmedNote.isEmpty ? null : trimmedNote,
+                      photoPath: photoPath,
+                      clearPhoto: clearedPhoto,
                     );
-                  }
-                },
-                icon: const Icon(Icons.save_rounded),
-                label: Text(s.saveChanges),
-              ),
-            ],
+                    if (ctx.mounted) {
+                      Navigator.pop(ctx);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            isEn
+                                ? 'Punch updated ✓'
+                                : 'تم تعديل وقت البصمة بنجاح ✓',
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.save_rounded),
+                  label: Text(s.saveChanges),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -347,9 +504,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final confirmedCount = filtered
         .where((r) => r.status == AttendanceStatus.confirmed)
         .length;
-    final pendingCount = filtered
-        .where((r) => r.status == AttendanceStatus.pending)
-        .length;
+    final totalLateMinutes = filtered
+        .where((r) => !r.isSimulated && r.isLate)
+        .fold<int>(0, (sum, r) => sum + (r.lateMinutes ?? 0));
 
     final grouped = <String, List<AttendanceRecord>>{};
     for (final rec in filtered) {
@@ -455,9 +612,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: _MiniStat(
-                  label: s.pendingStat,
-                  value: '$pendingCount',
-                  color: AppColors.warning,
+                  label: isEn ? 'Late (min)' : 'التأخير (د)',
+                  value: '$totalLateMinutes',
+                  color: totalLateMinutes > 0
+                      ? AppColors.danger
+                      : AppColors.success,
                 ),
               ),
             ],
@@ -522,7 +681,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 6, right: 4, left: 4),
+                      padding: const EdgeInsets.only(
+                        bottom: 6,
+                        right: 4,
+                        left: 4,
+                      ),
                       child: Text(
                         formatDate(dayDate, isEn: isEn),
                         style: TextStyle(
@@ -545,6 +708,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               ),
                               onEdit: () =>
                                   _showEditRecordSheet(context, dayRecords[i]),
+                              onPreviewPhoto: (p) => _previewPhoto(context, p),
                               onDelete: () =>
                                   controller.deleteRecord(dayRecords[i].id),
                             ),
@@ -601,6 +765,7 @@ class _RecordRow extends StatelessWidget {
   final AttendanceRecord record;
   final VoidCallback onConfirm;
   final VoidCallback onEdit;
+  final ValueChanged<String> onPreviewPhoto;
   final VoidCallback onDelete;
 
   const _RecordRow({
@@ -608,6 +773,7 @@ class _RecordRow extends StatelessWidget {
     required this.record,
     required this.onConfirm,
     required this.onEdit,
+    required this.onPreviewPhoto,
     required this.onDelete,
   });
 
@@ -621,6 +787,8 @@ class _RecordRow extends StatelessWidget {
       AttendanceStatus.pending => AppColors.warning,
       AttendanceStatus.dismissed => Colors.grey,
     };
+    final hasPhoto =
+        record.photoPath != null && File(record.photoPath!).existsSync();
 
     return ListTile(
       onTap: onEdit,
@@ -631,12 +799,34 @@ class _RecordRow extends StatelessWidget {
       ),
       title: Wrap(
         spacing: 6,
+        runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(
             '${record.eventType.shortLabel(isEn: isEn)} • ${formatTime12(record.triggeredAt, isEn: isEn)}',
             style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
           ),
+          if (isEnter && !record.isSimulated && record.lateMinutes != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: (record.isLate ? AppColors.danger : AppColors.success)
+                    .withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                record.isLate
+                    ? (isEn
+                          ? 'Late ${record.lateMinutes}m'
+                          : 'متأخر ${record.lateMinutes} د')
+                    : (isEn ? 'On time' : 'منتظم'),
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: record.isLate ? AppColors.danger : AppColors.success,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
           if (record.isSimulated)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -685,6 +875,21 @@ class _RecordRow extends StatelessWidget {
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
+          if (hasPhoto) ...[
+            const SizedBox(height: 6),
+            InkWell(
+              onTap: () => onPreviewPhoto(record.photoPath!),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.file(
+                  File(record.photoPath!),
+                  height: 54,
+                  width: 90,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
       trailing: Row(

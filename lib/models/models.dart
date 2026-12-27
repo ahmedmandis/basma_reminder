@@ -297,6 +297,9 @@ class WorkSchedule {
   final int firstShiftStartMinute;
   final Set<int> activeShiftIndices;
 
+  /// فترة السماح بعد بداية الوردية/الدوام (بالدقائق) قبل احتساب التأخير.
+  final int graceMinutes;
+
   /// تعيينات الورديات حسب مدى تواريخ من التقويم (آخر تعيين يغطي اليوم له الأولوية).
   final List<ShiftAssignment> calendarAssignments;
 
@@ -308,6 +311,7 @@ class WorkSchedule {
     required this.endMinute,
     this.bufferMinutesBefore = 60,
     this.bufferMinutesAfter = 90,
+    this.graceMinutes = 15,
     this.shiftSystem = ShiftSystem.fixed,
     this.firstShiftStartHour = 7,
     this.firstShiftStartMinute = 0,
@@ -329,6 +333,7 @@ class WorkSchedule {
     endMinute: 0,
     bufferMinutesBefore: 60,
     bufferMinutesAfter: 90,
+    graceMinutes: 15,
     shiftSystem: ShiftSystem.fixed,
     firstShiftStartHour: 7,
     firstShiftStartMinute: 0,
@@ -540,6 +545,7 @@ class WorkSchedule {
     int? endMinute,
     int? bufferMinutesBefore,
     int? bufferMinutesAfter,
+    int? graceMinutes,
     ShiftSystem? shiftSystem,
     int? firstShiftStartHour,
     int? firstShiftStartMinute,
@@ -554,6 +560,7 @@ class WorkSchedule {
       endMinute: endMinute ?? this.endMinute,
       bufferMinutesBefore: bufferMinutesBefore ?? this.bufferMinutesBefore,
       bufferMinutesAfter: bufferMinutesAfter ?? this.bufferMinutesAfter,
+      graceMinutes: graceMinutes ?? this.graceMinutes,
       shiftSystem: shiftSystem ?? this.shiftSystem,
       firstShiftStartHour: firstShiftStartHour ?? this.firstShiftStartHour,
       firstShiftStartMinute:
@@ -571,6 +578,7 @@ class WorkSchedule {
     'endMinute': endMinute,
     'bufferMinutesBefore': bufferMinutesBefore,
     'bufferMinutesAfter': bufferMinutesAfter,
+    'graceMinutes': graceMinutes,
     'shiftSystem': shiftSystem.toJson(),
     'firstShiftStartHour': firstShiftStartHour,
     'firstShiftStartMinute': firstShiftStartMinute,
@@ -602,6 +610,7 @@ class WorkSchedule {
       endMinute: (map['endMinute'] as num?)?.toInt() ?? 0,
       bufferMinutesBefore: (map['bufferMinutesBefore'] as num?)?.toInt() ?? 60,
       bufferMinutesAfter: (map['bufferMinutesAfter'] as num?)?.toInt() ?? 90,
+      graceMinutes: (map['graceMinutes'] as num?)?.toInt() ?? 15,
       shiftSystem: ShiftSystemX.fromJson(map['shiftSystem'] as String?),
       firstShiftStartHour: (map['firstShiftStartHour'] as num?)?.toInt() ?? 7,
       firstShiftStartMinute:
@@ -667,6 +676,9 @@ class WorkLocation {
   final bool currentlyInside;
   final DateTime? lastTransitionAt;
 
+  /// اسم شبكة Wi-Fi الخاصة بالعمل (اختياري) لتحسين الدقة داخل المباني.
+  final String? wifiSsid;
+
   const WorkLocation({
     required this.id,
     required this.name,
@@ -686,6 +698,7 @@ class WorkLocation {
     this.customSchedule,
     this.currentlyInside = false,
     this.lastTransitionAt,
+    this.wifiSsid,
   });
 
   bool get isPolygon =>
@@ -717,6 +730,8 @@ class WorkLocation {
     bool clearCustomSchedule = false,
     bool? currentlyInside,
     DateTime? lastTransitionAt,
+    String? wifiSsid,
+    bool clearWifiSsid = false,
   }) {
     return WorkLocation(
       id: id ?? this.id,
@@ -740,6 +755,7 @@ class WorkLocation {
           : (customSchedule ?? this.customSchedule),
       currentlyInside: currentlyInside ?? this.currentlyInside,
       lastTransitionAt: lastTransitionAt ?? this.lastTransitionAt,
+      wifiSsid: clearWifiSsid ? null : (wifiSsid ?? this.wifiSsid),
     );
   }
 
@@ -762,12 +778,16 @@ class WorkLocation {
     'customSchedule': customSchedule?.toMap(),
     'currentlyInside': currentlyInside,
     'lastTransitionAt': lastTransitionAt?.toIso8601String(),
+    'wifiSsid': wifiSsid,
   };
 
   factory WorkLocation.fromMap(Map<String, dynamic> map) {
     final polyRaw = map['polygonPoints'];
     final poly = polyRaw is List
-        ? polyRaw.whereType<Map<String, dynamic>>().map(GeoPoint.fromMap).toList()
+        ? polyRaw
+              .whereType<Map<String, dynamic>>()
+              .map(GeoPoint.fromMap)
+              .toList()
         : const <GeoPoint>[];
     return WorkLocation(
       id: map['id'] as String? ?? '',
@@ -793,6 +813,7 @@ class WorkLocation {
       lastTransitionAt: map['lastTransitionAt'] != null
           ? DateTime.tryParse(map['lastTransitionAt'] as String)
           : null,
+      wifiSsid: map['wifiSsid'] as String?,
     );
   }
 
@@ -815,6 +836,12 @@ class AttendanceRecord {
   final bool isSimulated;
   final String? note;
 
+  /// عدد دقائق التأخير (لبصمة الحضور فقط، بعد خصم فترة السماح).
+  final int? lateMinutes;
+
+  /// مسار صورة إثبات اختيارية محفوظة محلياً.
+  final String? photoPath;
+
   const AttendanceRecord({
     required this.id,
     required this.locationId,
@@ -826,7 +853,11 @@ class AttendanceRecord {
     this.distanceMeters,
     this.isSimulated = false,
     this.note,
+    this.lateMinutes,
+    this.photoPath,
   });
+
+  bool get isLate => lateMinutes != null && lateMinutes! > 0;
 
   AttendanceRecord copyWith({
     String? id,
@@ -839,6 +870,9 @@ class AttendanceRecord {
     double? distanceMeters,
     bool? isSimulated,
     String? note,
+    int? lateMinutes,
+    String? photoPath,
+    bool clearPhoto = false,
   }) {
     return AttendanceRecord(
       id: id ?? this.id,
@@ -851,6 +885,8 @@ class AttendanceRecord {
       distanceMeters: distanceMeters ?? this.distanceMeters,
       isSimulated: isSimulated ?? this.isSimulated,
       note: note ?? this.note,
+      lateMinutes: lateMinutes ?? this.lateMinutes,
+      photoPath: clearPhoto ? null : (photoPath ?? this.photoPath),
     );
   }
 
@@ -865,6 +901,8 @@ class AttendanceRecord {
     'distanceMeters': distanceMeters,
     'isSimulated': isSimulated,
     'note': note,
+    'lateMinutes': lateMinutes,
+    'photoPath': photoPath,
   };
 
   factory AttendanceRecord.fromMap(Map<String, dynamic> map) {
@@ -883,6 +921,8 @@ class AttendanceRecord {
       distanceMeters: (map['distanceMeters'] as num?)?.toDouble(),
       isSimulated: map['isSimulated'] as bool? ?? false,
       note: map['note'] as String?,
+      lateMinutes: (map['lateMinutes'] as num?)?.toInt(),
+      photoPath: map['photoPath'] as String?,
     );
   }
 }
@@ -963,6 +1003,9 @@ class AppSettings {
   final bool darkMode;
   final bool useSystemTheme;
   final String languageCode;
+  final bool appLockEnabled;
+  final String? appLockPin;
+  final bool useBiometrics;
 
   const AppSettings({
     required this.globalSchedule,
@@ -974,6 +1017,9 @@ class AppSettings {
     this.darkMode = false,
     this.useSystemTheme = true,
     this.languageCode = 'ar',
+    this.appLockEnabled = false,
+    this.appLockPin,
+    this.useBiometrics = true,
   });
 
   factory AppSettings.defaults() =>
@@ -991,6 +1037,10 @@ class AppSettings {
     bool? darkMode,
     bool? useSystemTheme,
     String? languageCode,
+    bool? appLockEnabled,
+    String? appLockPin,
+    bool clearAppLockPin = false,
+    bool? useBiometrics,
   }) {
     return AppSettings(
       globalSchedule: globalSchedule ?? this.globalSchedule,
@@ -1002,6 +1052,9 @@ class AppSettings {
       darkMode: darkMode ?? this.darkMode,
       useSystemTheme: useSystemTheme ?? this.useSystemTheme,
       languageCode: languageCode ?? this.languageCode,
+      appLockEnabled: appLockEnabled ?? this.appLockEnabled,
+      appLockPin: clearAppLockPin ? null : (appLockPin ?? this.appLockPin),
+      useBiometrics: useBiometrics ?? this.useBiometrics,
     );
   }
 
@@ -1015,6 +1068,9 @@ class AppSettings {
     'darkMode': darkMode,
     'useSystemTheme': useSystemTheme,
     'languageCode': languageCode,
+    'appLockEnabled': appLockEnabled,
+    'appLockPin': appLockPin,
+    'useBiometrics': useBiometrics,
   };
 
   factory AppSettings.fromMap(Map<String, dynamic> map) {
@@ -1031,6 +1087,9 @@ class AppSettings {
       darkMode: map['darkMode'] as bool? ?? false,
       useSystemTheme: map['useSystemTheme'] as bool? ?? true,
       languageCode: map['languageCode'] as String? ?? 'ar',
+      appLockEnabled: map['appLockEnabled'] as bool? ?? false,
+      appLockPin: map['appLockPin'] as String?,
+      useBiometrics: map['useBiometrics'] as bool? ?? true,
     );
   }
 }
