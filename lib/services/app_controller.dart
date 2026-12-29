@@ -217,8 +217,10 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// يعيد تحميل البيانات عند عودة التطبيق للواجهة (لإظهار ما حدث في الخلفية).
+  /// يعيد تحميل البيانات عند عودة التطبيق للواجهة (لإظهار ما حدث في الخلفية وإعادة تسجيل السياج عند منح الصلاحية).
   Future<void> reloadFromDisk() async {
+    final prevAlways = _permissions.locationAlways;
+    final prevWhen = _permissions.locationWhenInUse;
     final storage = _storage;
     if (storage != null) {
       try {
@@ -233,10 +235,36 @@ class AppController extends ChangeNotifier {
     } catch (e) {
       debugPrint('refreshPermissions reload error: $e');
     }
+
+    // إذا تم تفعيل صلاحية الموقع من إعدادات النظام وعدنا للتطبيق، نسجّل السياج فوراً!
+    final newlyGranted =
+        (_permissions.locationAlways && !prevAlways) ||
+        (_permissions.locationWhenInUse && !prevWhen);
+    if ((newlyGranted || _lastSyncMessage != null) && _locations.isNotEmpty) {
+      try {
+        await _syncNativeGeofences().timeout(const Duration(seconds: 6));
+      } catch (_) {}
+      _startForegroundLocationStreamIfPermitted();
+    }
+
     try {
       await _syncWidget();
     } catch (_) {}
     notifyListeners();
+  }
+
+  List<String> get diagLogs => _storage?.loadDiagLogs() ?? const [];
+
+  Future<void> clearDiagLogs() async {
+    await _storage?.clearDiagLogs();
+    notifyListeners();
+  }
+
+  Future<String?> forceResyncGeofences() async {
+    await _syncNativeGeofences();
+    _startForegroundLocationStreamIfPermitted();
+    notifyListeners();
+    return _lastSyncMessage;
   }
 
   void _loadFromStorage() {
@@ -442,6 +470,13 @@ class AppController extends ChangeNotifier {
       isMonitoringActive: _settings.isMonitoringActive,
     );
     _lastSyncMessage = error;
+    if (error != null) {
+      await _storage?.addDiagLog('خطأ تسجيل السياج: $error');
+    } else if (_settings.isMonitoringActive && enabledLocations.isNotEmpty) {
+      await _storage?.addDiagLog(
+        'تم تسجيل ${enabledLocations.length} موقع في نظام الخلفية بنجاح',
+      );
+    }
   }
 
   // --- إدارة مواقع العمل ---

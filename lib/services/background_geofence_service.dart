@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show DartPluginRegistrant;
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/widgets.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:native_geofence/native_geofence.dart';
 import 'package:uuid/uuid.dart';
 
@@ -9,13 +12,20 @@ import '../models/models.dart';
 import 'geofence_engine.dart';
 import 'notification_service.dart';
 import 'storage_service.dart';
+import 'widget_service.dart';
 
 /// رد فعل نظام التشغيل (Android GeofencingClient / iOS CLCircularRegion) في الخلفية.
-/// يدعم السياج الدائري والمضلع (يفحص دقة المضلع عند توافر إحداثيات GPS).
+/// يدعم السياج الدائري والمضلع مع تهيئة آمنة للمعزول وتسجيل أحداث التشخيص.
 @pragma('vm:entry-point')
 Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
   try {
-    final storage = await StorageService.create();
+    WidgetsFlutterBinding.ensureInitialized();
+    DartPluginRegistrant.ensureInitialized();
+  } catch (_) {}
+
+  StorageService? storage;
+  try {
+    storage = await StorageService.create();
     final settings = storage.loadSettings();
     final locations = storage.loadLocations();
     final now = params.triggeredAt ?? DateTime.now();
@@ -30,28 +40,93 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
 
     for (final active in params.geofences) {
       final idx = updatedLocations.indexWhere((l) => l.id == active.id);
-      if (idx < 0) continue;
+      if (idx < 0) {
+        await storage.addDiagLog(
+          'حدث ${params.event.name} لمعرّف غير موجود: ${active.id}',
+        );
+        continue;
+      }
 
       final loc = updatedLocations[idx];
       var nowInside = eventType == AttendanceEventType.enter;
 
-      // للمضلع: إذا وصلت إحداثيات GPS دقيقة، نتحقق من الدخول/الخروج الفعلي داخل الحدود المرسومة.
-      if (loc.isPolygon && params.location != null) {
-        nowInside = GeofenceEngine.isInsideLocation(
-          location: loc,
-          latitude: params.location!.latitude,
-          longitude: params.location!.longitude,
-          wasInside: loc.currentlyInside,
-          hysteresisMeters: settings.hysteresisMeters,
-        );
-        if (nowInside == loc.currentlyInside) {
-          continue;
+      double? fixLat = params.location?.latitude;
+      double? fixLon = params.location?.longitude;
+
+      // للمضلع: عند عبور الدائرة المحيطة نحاول أخذ قراءة GPS دقيقة حتى لا يُفقد الدخول/الخروج.
+      if (loc.isPolygon) {
+        if (fixLat == null || fixLon == null) {
+          try {
+            final fresh = await Geolocator.getCurrentPosition(
+              locationSettings: const LocationSettings(
+                accuracy: LocationAccuracy.high,
+                timeLimit: Duration(seconds: 6),
+              ),
+            );
+            fixLat = fresh.latitude;
+            fixLon = fresh.longitude;
+          } catch (_) {}
+        }
+
+        if (fixLat != null && fixLon != null) {
+          final exactInside = GeofenceEngine.isInsideLocation(
+            location: loc,
+            latitude: fixLat,
+            longitude: fixLon,
+            wasInside: loc.currentlyInside,
+            hysteresisMeters: settings.hysteresisMeters,
+          );
+          if (exactInside == loc.currentlyInside) {
+            // إذا كان حدث دخول للدائرة المحيطة وما زال على الحافة، نحاول قراءة أدق مرة واحدة.
+            if (eventType == AttendanceEventType.enter && !loc.currentlyInside) {
+              try {
+                final fresh = await Geolocator.getCurrentPosition(
+                  locationSettings: const LocationSettings(
+                    accuracy: LocationAccuracy.best,
+                    timeLimit: Duration(seconds: 6),
+                  ),
+                );
+                fixLat = fresh.latitude;
+                fixLon = fresh.longitude;
+                final retryInside = GeofenceEngine.isInsideLocation(
+                  location: loc,
+                  latitude: fixLat,
+                  longitude: fixLon,
+                  wasInside: loc.currentlyInside,
+                  hysteresisMeters: settings.hysteresisMeters,
+                );
+                if (retryInside) {
+                  nowInside = true;
+                } else {
+                  await storage.addDiagLog(
+                    'تخطي (${loc.name}): عبر الدائرة المحيطة لكن خارج المضلع',
+                  );
+                  continue;
+                }
+              } catch (_) {
+                // عند فشل GPS الدقيق نعتمد حدث النظام حتى لا نضيّع البصمة.
+                await storage.addDiagLog(
+                  'ملاحظة (${loc.name}): فشل GPS الدقيق للمضلع، اعتماد حدث النظام',
+                );
+              }
+            } else {
+              await storage.addDiagLog(
+                'تخطي (${loc.name}): لم تتغير الحالة داخل المضلع',
+              );
+              continue;
+            }
+          } else {
+            nowInside = exactInside;
+          }
         }
       }
 
       if (loc.currentlyInside == nowInside &&
           loc.lastTransitionAt != null &&
           now.difference(loc.lastTransitionAt!).inSeconds < 90) {
+        await storage.addDiagLog(
+          'تخطي (${loc.name}): حدث مكرر خلال أقل من 90 ثانية',
+        );
         continue;
       }
 
@@ -72,14 +147,19 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
         timestamp: now,
       );
 
-      if (!decision.shouldAlert) continue;
+      if (!decision.shouldAlert) {
+        await storage.addDiagLog(
+          'تخطي إشعار ${resolvedEvent.shortLabelAr} (${loc.name}): ${decision.reason ?? "غير مسموح"}',
+        );
+        continue;
+      }
 
       double? distance;
-      if (params.location != null) {
+      if (fixLat != null && fixLon != null) {
         distance = GeofenceEngine.distanceToLocation(
           location: loc,
-          latitude: params.location!.latitude,
-          longitude: params.location!.longitude,
+          latitude: fixLat,
+          longitude: fixLon,
         );
       }
 
@@ -119,6 +199,14 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
         settings: settings,
         maxRepeats: loc.maxRepeats,
       );
+      await WidgetService.syncState(
+        settings: settings,
+        records: storage.loadRecords(),
+        pending: reminder,
+      );
+      await storage.addDiagLog(
+        'تم إطلاق إشعار ${resolvedEvent.shortLabelAr} (${loc.name})',
+      );
     }
 
     if (updatedAny) {
@@ -126,6 +214,9 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
     }
   } catch (e, st) {
     debugPrint('geofenceTriggeredCallback error: $e\n$st');
+    try {
+      await storage?.addDiagLog('خطأ في خلفية السياج: $e');
+    } catch (_) {}
   }
 }
 
@@ -154,11 +245,17 @@ class BackgroundGeofenceService {
 
     try {
       await initialize();
-      await NativeGeofenceManager.instance.removeAllGeofences();
+      try {
+        await NativeGeofenceManager.instance.removeAllGeofences();
+      } catch (e) {
+        debugPrint('removeAllGeofences warning: $e');
+      }
 
       if (!isMonitoringActive) return null;
 
       final enabled = locations.where((l) => l.isEnabled).toList();
+      final errors = <String>[];
+
       for (final loc in enabled) {
         final triggers = <GeofenceEvent>{
           if (loc.notifyOnEnter) GeofenceEvent.enter,
@@ -185,15 +282,23 @@ class BackgroundGeofenceService {
           iosSettings: const IosGeofenceSettings(initialTrigger: false),
           androidSettings: const AndroidGeofenceSettings(
             initialTriggers: {},
-            loiteringDelay: Duration(seconds: 20),
-            notificationResponsiveness: Duration(seconds: 30),
+            loiteringDelay: Duration(seconds: 15),
+            notificationResponsiveness: Duration(seconds: 10),
           ),
         );
 
-        await NativeGeofenceManager.instance.createGeofence(
-          geofence,
-          geofenceTriggeredCallback,
-        );
+        try {
+          await NativeGeofenceManager.instance.createGeofence(
+            geofence,
+            geofenceTriggeredCallback,
+          );
+        } catch (e) {
+          errors.add('${loc.name}: $e');
+        }
+      }
+
+      if (errors.isNotEmpty) {
+        return errors.join(' | ');
       }
       return null;
     } catch (e) {

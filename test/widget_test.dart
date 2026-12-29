@@ -500,4 +500,25 @@ void main() {
       expect(controller.isDayOffToday, isFalse);
     });
   });
+
+  group('v1.2.1 notification reliability', () {
+    test('stores timestamped diagnostics logs capped at 30 and clears', () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await StorageService.create();
+
+      expect(storage.loadDiagLogs(), isEmpty);
+      for (var i = 1; i <= 35; i++) {
+        await storage.addDiagLog('event $i');
+      }
+
+      final logs = storage.loadDiagLogs();
+      expect(logs.length, 30);
+      expect(logs.first, contains('event 35'));
+      expect(logs.last, contains('event 6'));
+      expect(RegExp(r'^\[\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] ').hasMatch(logs.first), isTrue);
+
+      await storage.clearDiagLogs();
+      expect(storage.loadDiagLogs(), isEmpty);
+    });
+  });
 }

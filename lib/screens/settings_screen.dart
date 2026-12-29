@@ -428,6 +428,16 @@ class SettingsScreen extends StatelessWidget {
 
           const SizedBox(height: 18),
 
+          // --- تشخيص الإشعارات والسياج الجغرافي ---
+          _SectionTitle(
+            isEn
+                ? 'Notification & Geofence Diagnostics'
+                : 'سجل تشخيص الإشعارات والسياج',
+          ),
+          _DiagnosticsCard(controller: controller, isEn: isEn),
+
+          const SizedBox(height: 18),
+
           // --- المظهر ---
           _SectionTitle(s.themeSectionTitle),
           Card(
@@ -551,6 +561,169 @@ class _PermissionTile extends StatelessWidget {
               ),
             )
           : TextButton(onPressed: onFix, child: Text(s.enable)),
+    );
+  }
+}
+
+class _DiagnosticsCard extends StatelessWidget {
+  final AppController controller;
+  final bool isEn;
+
+  const _DiagnosticsCard({required this.controller, required this.isEn});
+
+  @override
+  Widget build(BuildContext context) {
+    final logs = controller.diagLogs;
+    final syncError = controller.lastSyncMessage;
+    final scheme = Theme.of(context).colorScheme;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (syncError != null) ...[
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AppColors.danger.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: AppColors.danger.withValues(alpha: 0.5),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(
+                      Icons.error_outline_rounded,
+                      size: 18,
+                      color: AppColors.danger,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        syncError,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: () async {
+                      final err = await controller.forceResyncGeofences();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            err == null
+                                ? (isEn
+                                      ? 'Geofences re-synced successfully ✓'
+                                      : 'تمت إعادة تسجيل السياج الجغرافي بنجاح ✓')
+                                : (isEn
+                                      ? 'Sync error: $err'
+                                      : 'حدث خطأ أثناء التسجيل: $err'),
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.sync_rounded, size: 18),
+                    label: Text(
+                      isEn ? 'Re-sync Geofences Now' : 'إعادة تسجيل السياج الآن',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  onPressed: logs.isEmpty
+                      ? null
+                      : () async {
+                          await controller.clearDiagLogs();
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                isEn ? 'Diagnostics log cleared' : 'تم مسح السجل',
+                              ),
+                            ),
+                          );
+                        },
+                  icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+                  label: Text(isEn ? 'Clear' : 'مسح السجل'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: 4),
+              leading: const Icon(Icons.receipt_long_rounded),
+              title: Text(
+                isEn
+                    ? 'View Background Event Log (${logs.length})'
+                    : 'عرض سجل أحداث الخلفية (${logs.length})',
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              subtitle: Text(
+                isEn
+                    ? 'Shows the last 30 geofence triggers, skips & errors'
+                    : 'يعرض آخر 30 حدث دخول/خروج أو سبب تخطي الإشعار',
+                style: const TextStyle(fontSize: 11.5),
+              ),
+              children: [
+                if (logs.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      isEn
+                          ? 'No background events recorded yet.'
+                          : 'لا توجد أحداث مسجّلة بعد. ستظهر هنا عند تسجيل السياج أو وصول/مغادرة موقع العمل.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  )
+                else
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 240),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest.withValues(
+                        alpha: 0.45,
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: logs.length,
+                      separatorBuilder: (_, _) => const Divider(height: 10),
+                      itemBuilder: (_, i) => SelectableText(
+                        logs[i],
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontFamily: 'monospace',
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -168,12 +168,49 @@ class _HomeScreenState extends State<HomeScreen> {
                 }
               },
             ),
-            if (!controller.permissions.allCriticalGranted) ...[
+            if (!controller.permissions.allCriticalGranted ||
+                !controller.permissions.batteryOptimizationIgnored ||
+                !controller.permissions.exactAlarm) ...[
               const SizedBox(height: 12),
               _PermissionBanner(
                 s: s,
                 permissions: controller.permissions,
                 onOpenSettingsTab: () => widget.onNavigateTab(3),
+              ),
+            ],
+            if (controller.lastSyncMessage != null) ...[
+              const SizedBox(height: 10),
+              Card(
+                color: AppColors.danger.withValues(alpha: 0.12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: const BorderSide(color: AppColors.danger),
+                ),
+                child: ListTile(
+                  leading: const Icon(
+                    Icons.error_outline_rounded,
+                    color: AppColors.danger,
+                  ),
+                  title: Text(
+                    isEn
+                        ? 'Geofence registration issue'
+                        : 'مشكلة في تسجيل السياج الجغرافي بالخلفية',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                  subtitle: Text(
+                    controller.lastSyncMessage!,
+                    style: const TextStyle(fontSize: 11.5),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  trailing: TextButton(
+                    onPressed: controller.forceResyncGeofences,
+                    child: Text(isEn ? 'Retry' : 'إعادة'),
+                  ),
+                ),
               ),
             ],
             const SizedBox(height: 16),
@@ -670,6 +707,10 @@ class _PermissionBanner extends StatelessWidget {
     final missing = <String>[
       if (!permissions.locationAlways) s.permBgLocationShort,
       if (!permissions.notifications) s.permNotificationsShort,
+      if (!permissions.exactAlarm)
+        (s.isEn ? 'Exact Alarms' : 'المنبهات الدقيقة'),
+      if (!permissions.batteryOptimizationIgnored)
+        (s.isEn ? 'Unrestricted battery' : 'إيقاف توفير البطارية'),
     ];
     return Card(
       color: AppColors.warning.withValues(alpha: 0.12),

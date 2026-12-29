@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' show DartPluginRegistrant;
 
+import 'package:flutter/widgets.dart' show WidgetsFlutterBinding;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
@@ -20,6 +22,10 @@ const int _kMaxScheduledRepeats = 12;
 /// معالج استجابة الإشعار في الخلفية عند الضغط على «تمت البصمة» أو «غفوة».
 @pragma('vm:entry-point')
 Future<void> notificationTapBackground(NotificationResponse response) async {
+  try {
+    WidgetsFlutterBinding.ensureInitialized();
+    DartPluginRegistrant.ensureInitialized();
+  } catch (_) {}
   await NotificationService.handleActionFromIsolate(response);
 }
 
@@ -202,13 +208,30 @@ class NotificationService {
       isEn: isEn,
     );
 
-    await _plugin.show(
-      id: _kPrimaryNotificationId,
-      title: title,
-      body: body,
-      notificationDetails: details,
-      payload: payloadJson,
-    );
+    try {
+      await _plugin.show(
+        id: _kPrimaryNotificationId,
+        title: title,
+        body: body,
+        notificationDetails: details,
+        payload: payloadJson,
+      );
+    } catch (_) {
+      // احتياطي إذا رفض النظام fullScreenIntent أو FLAG_INSISTENT على أندرويد 14–17.
+      final fallback = _buildDetails(
+        isAlarm: false,
+        enableSound: settings.enableSound,
+        enableVibration: settings.enableVibration,
+        isEn: isEn,
+      );
+      await _plugin.show(
+        id: _kPrimaryNotificationId,
+        title: title,
+        body: body,
+        notificationDetails: fallback,
+        payload: payloadJson,
+      );
+    }
 
     if (isAlarm) {
       await _scheduleRepeats(

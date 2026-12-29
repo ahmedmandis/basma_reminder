@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'dart:ui' show DartPluginRegistrant;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show WidgetsFlutterBinding;
 import 'package:home_widget/home_widget.dart';
 import 'package:uuid/uuid.dart';
 
@@ -16,6 +18,10 @@ const String kWidgetActionDayOff = 'dayoff';
 /// معالج أزرار الويدجت من الشاشة الرئيسية حتى لو كان التطبيق مغلقاً بالكامل.
 @pragma('vm:entry-point')
 Future<void> basmatiWidgetBackgroundCallback(Uri? uri) async {
+  try {
+    WidgetsFlutterBinding.ensureInitialized();
+    DartPluginRegistrant.ensureInitialized();
+  } catch (_) {}
   try {
     final host = uri?.host ?? uri?.path.replaceAll('/', '') ?? '';
     final storage = await StorageService.create();

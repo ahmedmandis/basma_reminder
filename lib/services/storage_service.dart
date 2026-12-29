@@ -97,4 +97,28 @@ class StorageService {
       );
     }
   }
+
+  // --- سجل تشخيص الإشعارات والسياج الجغرافي (آخر 30 حدثاً) ---
+  static const String _diagLogKey = 'basma_diag_logs_v1';
+
+  List<String> loadDiagLogs() {
+    return _prefs.getStringList(_diagLogKey) ?? const [];
+  }
+
+  Future<void> addDiagLog(String message) async {
+    final now = DateTime.now();
+    final ts =
+        '${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+    final current = [...loadDiagLogs()];
+    current.insert(0, '[$ts] $message');
+    if (current.length > 30) {
+      current.removeRange(30, current.length);
+    }
+    await _prefs.setStringList(_diagLogKey, current);
+  }
+
+  Future<void> clearDiagLogs() async {
+    await _prefs.remove(_diagLogKey);
+  }
 }

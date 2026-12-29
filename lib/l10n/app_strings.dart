@@ -340,10 +340,12 @@ class AppStrings {
   String get tipsBody => isEn
       ? '• Enable Precise Location and choose "Allow all the time".\n'
             '• Keep Wi-Fi on (even disconnected) for better indoor geofence accuracy.\n'
-            '• On Xiaomi / Oppo / Samsung / Huawei: allow background activity & auto-start.\n'
+            '• On Samsung (One UI): set Battery to "Unrestricted" and add Basmati to "Never sleeping apps".\n'
+            '• On Xiaomi / Oppo / Huawei: allow background activity & auto-start.\n'
             '• Supports Android 7.0 through Android 17 (API 24–37).'
       : '• فعّل الموقع الدقيق (Precise Location) واختر «السماح دائماً».\n'
             '• اترك Wi-Fi مفتوحاً حتى لو مش متصل، لأنه يحسّن دقة السياج الجغرافي داخل المباني.\n'
-            '• على هواتف شاومي / أوبو / سامسونج / هواوي: اسمح للتطبيق بالعمل في الخلفية وبالتشغيل التلقائي.\n'
+            '• على هواتف سامسونج (One UI): اضبط البطارية على «غير مقيّدة / Unrestricted» وأضف بصمتي إلى «التطبيقات التي لا توضع في وضع السكون أبداً / Never sleeping apps».\n'
+            '• على شاومي / أوبو / هواوي: اسمح بالعمل في الخلفية وبالتشغيل التلقائي.\n'
             '• يدعم التطبيق إصدارات أندرويد من Android 7.0 حتى أحدث إصدار Android 17.';
 }
