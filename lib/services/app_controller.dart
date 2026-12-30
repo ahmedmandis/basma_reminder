@@ -49,6 +49,10 @@ class AppController extends ChangeNotifier {
   Position? _currentPosition;
   String? _currentWifiSsid;
   StreamSubscription<Position>? _positionSub;
+  bool _streamUsesForegroundService = false;
+  DateTime? _lastPositionAt;
+  DateTime? _lastWifiCheckAt;
+  int? _registeredGeofenceCount;
   PermissionStatusSnapshot _permissions = const PermissionStatusSnapshot();
   String? _lastSyncMessage;
   bool _isBusy = false;
@@ -74,6 +78,10 @@ class AppController extends ChangeNotifier {
   PermissionStatusSnapshot get permissions => _permissions;
   String? get lastSyncMessage => _lastSyncMessage;
   bool get isBusy => _isBusy;
+  bool get isBackgroundServiceRunning =>
+      _positionSub != null && _streamUsesForegroundService;
+  DateTime? get lastPositionAt => _lastPositionAt;
+  int? get registeredGeofenceCount => _registeredGeofenceCount;
 
   List<WorkLocation> get enabledLocations =>
       _locations.where((l) => l.isEnabled).toList();
@@ -131,7 +139,7 @@ class AppController extends ChangeNotifier {
       debugPrint('syncNativeGeofences init error: $e');
     }
 
-    _startForegroundLocationStreamIfPermitted();
+    await _restartLocationStreamIfPermitted();
     notifyListeners();
   }
 
@@ -236,7 +244,7 @@ class AppController extends ChangeNotifier {
       debugPrint('refreshPermissions reload error: $e');
     }
 
-    // إذا تم تفعيل صلاحية الموقع من إعدادات النظام وعدنا للتطبيق، نسجّل السياج فوراً!
+    // إذا تم تفعيل صلاحية الموقع من إعدادات النظام وعدنا للتطبيق، نسجّل السياج ونشغّل الخدمة فوراً!
     final newlyGranted =
         (_permissions.locationAlways && !prevAlways) ||
         (_permissions.locationWhenInUse && !prevWhen);
@@ -244,7 +252,12 @@ class AppController extends ChangeNotifier {
       try {
         await _syncNativeGeofences().timeout(const Duration(seconds: 6));
       } catch (_) {}
-      _startForegroundLocationStreamIfPermitted();
+      await _restartLocationStreamIfPermitted();
+    } else if (_positionSub == null &&
+        (_permissions.locationWhenInUse || _permissions.locationAlways) &&
+        _settings.isMonitoringActive &&
+        enabledLocations.isNotEmpty) {
+      await _restartLocationStreamIfPermitted();
     }
 
     try {
@@ -260,9 +273,15 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> refreshRegisteredGeofenceCount() async {
+    final ids = await BackgroundGeofenceService.getRegisteredGeofenceIds();
+    _registeredGeofenceCount = ids.length;
+    notifyListeners();
+  }
+
   Future<String?> forceResyncGeofences() async {
     await _syncNativeGeofences();
-    _startForegroundLocationStreamIfPermitted();
+    await _restartLocationStreamIfPermitted();
     notifyListeners();
     return _lastSyncMessage;
   }
@@ -331,7 +350,7 @@ class AppController extends ChangeNotifier {
     await refreshPermissions();
     if (status.isGranted) {
       await fetchCurrentPosition();
-      _startForegroundLocationStreamIfPermitted();
+      await _restartLocationStreamIfPermitted();
       await _syncNativeGeofences();
     }
     return status.isGranted;
@@ -347,6 +366,7 @@ class AppController extends ChangeNotifier {
     await refreshPermissions();
     if (always.isGranted) {
       await _syncNativeGeofences();
+      await _restartLocationStreamIfPermitted();
     }
     return always.isGranted;
   }
@@ -402,13 +422,85 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  void _startForegroundLocationStreamIfPermitted() {
-    if (_positionSub != null) return;
+  Future<void> _stopLocationStream() async {
+    final sub = _positionSub;
+    _positionSub = null;
+    _streamUsesForegroundService = false;
+    await sub?.cancel();
+  }
+
+  Future<void> _restartLocationStreamIfPermitted() async {
+    await _stopLocationStream();
     if (!_permissions.locationWhenInUse && !_permissions.locationAlways) return;
+    if (!_settings.isMonitoringActive || enabledLocations.isEmpty) return;
+
+    final isAndroid = !kIsWeb && Platform.isAndroid;
+    final useFgs = isAndroid && _settings.highAccuracyBackgroundMode;
+    final isEn = _settings.isEnglish;
+    final count = enabledLocations.length;
+
+    LocationSettings locationSettings;
+    if (useFgs) {
+      locationSettings = AndroidSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 20,
+        intervalDuration: const Duration(seconds: 25),
+        foregroundNotificationConfig: ForegroundNotificationConfig(
+          notificationTitle: isEn
+              ? 'Basmati is monitoring work'
+              : 'بصمتي تراقب موقع العمل',
+          notificationText: isEn
+              ? 'Active detection for $count work site(s)'
+              : 'رصد فوري للوصول والمغادرة ($count موقع)',
+          notificationChannelName: isEn
+              ? 'Basmati Background Monitor'
+              : 'مراقبة بصمتي بالخلفية',
+          enableWakeLock: true,
+          enableWifiLock: true,
+          setOngoing: true,
+        ),
+      );
+    } else if (isAndroid) {
+      locationSettings = AndroidSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 15,
+        intervalDuration: const Duration(seconds: 20),
+      );
+    } else {
+      locationSettings = const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 15,
+      );
+    }
 
     try {
-      _positionSub =
-          Geolocator.getPositionStream(
+      _positionSub = Geolocator.getPositionStream(
+        locationSettings: locationSettings,
+      ).listen(
+        (pos) async {
+          _currentPosition = pos;
+          _lastPositionAt = DateTime.now();
+          await _evaluateLivePosition(pos);
+          notifyListeners();
+        },
+        onError: (Object e) {
+          debugPrint('positionStream error: $e');
+          _storage?.addDiagLog('خطأ خدمة الموقع الحية: $e');
+        },
+      );
+      _streamUsesForegroundService = useFgs;
+      if (useFgs) {
+        await _storage?.addDiagLog(
+          'تم تشغيل خدمة المراقبة النشطة بالخلفية ($count موقع)',
+        );
+      }
+    } catch (e) {
+      debugPrint('restartLocationStream error: $e');
+      await _storage?.addDiagLog('تعذّر تشغيل خدمة الخلفية النشطة: $e');
+      if (useFgs) {
+        // احتياطي: بث عادي إذا رفض النظام بدء الخدمة الأمامية مؤقتاً.
+        try {
+          _positionSub = Geolocator.getPositionStream(
             locationSettings: const LocationSettings(
               accuracy: LocationAccuracy.high,
               distanceFilter: 15,
@@ -416,41 +508,78 @@ class AppController extends ChangeNotifier {
           ).listen(
             (pos) async {
               _currentPosition = pos;
+              _lastPositionAt = DateTime.now();
               await _evaluateLivePosition(pos);
               notifyListeners();
             },
-            onError: (Object e) {
-              debugPrint('positionStream error: $e');
+            onError: (Object err) {
+              debugPrint('fallback positionStream error: $err');
             },
           );
-    } catch (e) {
-      debugPrint('startForegroundLocationStream error: $e');
+          _streamUsesForegroundService = false;
+        } catch (_) {}
+      }
     }
   }
 
   Future<void> _evaluateLivePosition(Position pos) async {
+    final now = DateTime.now();
+
+    // مزامنة الحالة من القرص لمنع تكرار الإشعار بين السياج الأصلي وخدمة المراقبة النشطة.
+    final storage = _storage;
+    if (storage != null) {
+      try {
+        await storage.reload();
+        _locations = storage.loadLocations();
+        _records = storage.loadRecords();
+        _settings = storage.loadSettings();
+        _pendingReminder = storage.loadPendingReminder();
+      } catch (_) {}
+    }
+
     final result = GeofenceEngine.evaluatePosition(
       locations: _locations,
       latitude: pos.latitude,
       longitude: pos.longitude,
       settings: _settings,
-      timestamp: DateTime.now(),
+      timestamp: now,
     );
 
-    if (result.transitions.isEmpty) return;
+    if (result.transitions.isNotEmpty) {
+      _locations = result.updatedLocations;
+      await _storage?.saveLocations(_locations);
 
-    _locations = result.updatedLocations;
-    await _storage?.saveLocations(_locations);
+      for (final t in result.transitions) {
+        if (!t.shouldAlert) {
+          await _storage?.addDiagLog(
+            'تخطي إشعار ${t.eventType.shortLabelAr} (${t.location.name}): ${t.skipReason ?? "غير مسموح"}',
+          );
+          continue;
+        }
+        await _storage?.addDiagLog(
+          'رصد حي ${t.eventType.shortLabelAr} (${t.location.name}) على بعد ${t.distanceMeters.round()}م',
+        );
+        await _triggerReminderForLocation(
+          location: t.location,
+          eventType: t.eventType,
+          distanceMeters: t.distanceMeters,
+          timestamp: t.timestamp,
+          isSimulated: false,
+        );
+      }
+    }
 
-    for (final t in result.transitions) {
-      if (!t.shouldAlert) continue;
-      await _triggerReminderForLocation(
-        location: t.location,
-        eventType: t.eventType,
-        distanceMeters: t.distanceMeters,
-        timestamp: t.timestamp,
-        isSimulated: false,
-      );
+    // فحص Wi-Fi العمل دورياً كل 20 ثانية لتحسين الرصد داخل المباني المغلقة.
+    final hasWifiTarget = _locations.any(
+      (l) => l.isEnabled && (l.wifiSsid?.trim().isNotEmpty ?? false),
+    );
+    if (hasWifiTarget &&
+        (_lastWifiCheckAt == null ||
+            now.difference(_lastWifiCheckAt!).inSeconds >= 20)) {
+      _lastWifiCheckAt = now;
+      try {
+        await refreshWifiAndCheck().timeout(const Duration(seconds: 3));
+      } catch (_) {}
     }
   }
 
@@ -470,11 +599,13 @@ class AppController extends ChangeNotifier {
       isMonitoringActive: _settings.isMonitoringActive,
     );
     _lastSyncMessage = error;
+    final ids = await BackgroundGeofenceService.getRegisteredGeofenceIds();
+    _registeredGeofenceCount = ids.length;
     if (error != null) {
       await _storage?.addDiagLog('خطأ تسجيل السياج: $error');
     } else if (_settings.isMonitoringActive && enabledLocations.isNotEmpty) {
       await _storage?.addDiagLog(
-        'تم تسجيل ${enabledLocations.length} موقع في نظام الخلفية بنجاح',
+        'تم تسجيل ${enabledLocations.length} موقع في نظام الخلفية (المؤكّد بالنظام: ${ids.length})',
       );
     }
   }
@@ -489,6 +620,7 @@ class AppController extends ChangeNotifier {
     }
     await _storage?.saveLocations(_locations);
     await _syncNativeGeofences();
+    await _restartLocationStreamIfPermitted();
     notifyListeners();
   }
 
@@ -496,6 +628,7 @@ class AppController extends ChangeNotifier {
     _locations = _locations.where((l) => l.id != locationId).toList();
     await _storage?.saveLocations(_locations);
     await _syncNativeGeofences();
+    await _restartLocationStreamIfPermitted();
     notifyListeners();
   }
 
@@ -506,6 +639,7 @@ class AppController extends ChangeNotifier {
       ..[idx] = _locations[idx].copyWith(isEnabled: enabled);
     await _storage?.saveLocations(_locations);
     await _syncNativeGeofences();
+    await _restartLocationStreamIfPermitted();
     notifyListeners();
   }
 
@@ -513,10 +647,17 @@ class AppController extends ChangeNotifier {
   Future<void> updateSettings(AppSettings newSettings) async {
     final monitoringChanged =
         newSettings.isMonitoringActive != _settings.isMonitoringActive;
+    final bgModeChanged =
+        newSettings.highAccuracyBackgroundMode !=
+        _settings.highAccuracyBackgroundMode;
+    final langChanged = newSettings.languageCode != _settings.languageCode;
     _settings = newSettings;
     await _storage?.saveSettings(_settings);
     if (monitoringChanged) {
       await _syncNativeGeofences();
+    }
+    if (monitoringChanged || bgModeChanged || langChanged) {
+      await _restartLocationStreamIfPermitted();
     }
     notifyListeners();
   }

@@ -121,11 +121,13 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
         }
       }
 
-      if (loc.currentlyInside == nowInside &&
-          loc.lastTransitionAt != null &&
-          now.difference(loc.lastTransitionAt!).inSeconds < 90) {
+      await storage.addDiagLog(
+        'استلام حدث ${params.event.name} (${loc.name})',
+      );
+
+      if (loc.currentlyInside == nowInside) {
         await storage.addDiagLog(
-          'تخطي (${loc.name}): حدث مكرر خلال أقل من 90 ثانية',
+          'تخطي (${loc.name}): الجهاز مسجّل بالفعل ${nowInside ? "بالداخل" : "بالخارج"}',
         );
         continue;
       }
@@ -237,6 +239,19 @@ class BackgroundGeofenceService {
     }
   }
 
+  static Future<List<String>> getRegisteredGeofenceIds() async {
+    if (!isSupportedPlatform) return const [];
+    try {
+      await initialize();
+      final list = await NativeGeofenceManager.instance
+          .getRegisteredGeofences();
+      return list.map((g) => g.id).toList();
+    } catch (e) {
+      debugPrint('getRegisteredGeofenceIds error: $e');
+      return const [];
+    }
+  }
+
   static Future<String?> syncGeofences({
     required List<WorkLocation> locations,
     required bool isMonitoringActive,
@@ -252,6 +267,11 @@ class BackgroundGeofenceService {
       }
 
       if (!isMonitoringActive) return null;
+
+      final gpsEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!gpsEnabled) {
+        return 'خدمة الموقع (GPS) مغلقة — فعّلها ثم أعد تسجيل السياج';
+      }
 
       final enabled = locations.where((l) => l.isEnabled).toList();
       final errors = <String>[];
@@ -280,10 +300,12 @@ class BackgroundGeofenceService {
           radiusMeters: radius.clamp(50.0, 5000.0),
           triggers: triggers,
           iosSettings: const IosGeofenceSettings(initialTrigger: false),
-          androidSettings: const AndroidGeofenceSettings(
-            initialTriggers: {},
-            loiteringDelay: Duration(seconds: 15),
-            notificationResponsiveness: Duration(seconds: 10),
+          androidSettings: AndroidGeofenceSettings(
+            initialTriggers: {
+              if (loc.notifyOnEnter) GeofenceEvent.enter,
+            },
+            loiteringDelay: const Duration(seconds: 15),
+            notificationResponsiveness: const Duration(seconds: 5),
           ),
         );
 

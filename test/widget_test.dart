@@ -520,5 +520,19 @@ void main() {
       await storage.clearDiagLogs();
       expect(storage.loadDiagLogs(), isEmpty);
     });
+
+    test('persists highAccuracyBackgroundMode defaulting to true', () {
+      final defaults = AppSettings.defaults();
+      expect(defaults.highAccuracyBackgroundMode, isTrue);
+
+      final legacy = AppSettings.fromMap({'languageCode': 'ar'});
+      expect(legacy.highAccuracyBackgroundMode, isTrue);
+
+      final disabled = defaults.copyWith(highAccuracyBackgroundMode: false);
+      expect(
+        AppSettings.fromMap(disabled.toMap()).highAccuracyBackgroundMode,
+        isFalse,
+      );
+    });
   });
 }

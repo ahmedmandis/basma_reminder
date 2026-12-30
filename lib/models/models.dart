@@ -1007,6 +1007,10 @@ class AppSettings {
   final String? appLockPin;
   final bool useBiometrics;
 
+  /// تشغيل خدمة مراقبة نشطة في الخلفية (Foreground Location Service على أندرويد)
+  /// لضمان كشف الوصول/المغادرة فوراً حتى مع إغلاق الشاشة على هواتف سامسونج.
+  final bool highAccuracyBackgroundMode;
+
   const AppSettings({
     required this.globalSchedule,
     this.isMonitoringActive = true,
@@ -1020,6 +1024,7 @@ class AppSettings {
     this.appLockEnabled = false,
     this.appLockPin,
     this.useBiometrics = true,
+    this.highAccuracyBackgroundMode = true,
   });
 
   factory AppSettings.defaults() =>
@@ -1041,6 +1046,7 @@ class AppSettings {
     String? appLockPin,
     bool clearAppLockPin = false,
     bool? useBiometrics,
+    bool? highAccuracyBackgroundMode,
   }) {
     return AppSettings(
       globalSchedule: globalSchedule ?? this.globalSchedule,
@@ -1055,6 +1061,8 @@ class AppSettings {
       appLockEnabled: appLockEnabled ?? this.appLockEnabled,
       appLockPin: clearAppLockPin ? null : (appLockPin ?? this.appLockPin),
       useBiometrics: useBiometrics ?? this.useBiometrics,
+      highAccuracyBackgroundMode:
+          highAccuracyBackgroundMode ?? this.highAccuracyBackgroundMode,
     );
   }
 
@@ -1071,6 +1079,7 @@ class AppSettings {
     'appLockEnabled': appLockEnabled,
     'appLockPin': appLockPin,
     'useBiometrics': useBiometrics,
+    'highAccuracyBackgroundMode': highAccuracyBackgroundMode,
   };
 
   factory AppSettings.fromMap(Map<String, dynamic> map) {
@@ -1090,6 +1099,8 @@ class AppSettings {
       appLockEnabled: map['appLockEnabled'] as bool? ?? false,
       appLockPin: map['appLockPin'] as String?,
       useBiometrics: map['useBiometrics'] as bool? ?? true,
+      highAccuracyBackgroundMode:
+          map['highAccuracyBackgroundMode'] as bool? ?? true,
     );
   }
 }

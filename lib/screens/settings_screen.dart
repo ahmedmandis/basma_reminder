@@ -576,6 +576,13 @@ class _DiagnosticsCard extends StatelessWidget {
     final logs = controller.diagLogs;
     final syncError = controller.lastSyncMessage;
     final scheme = Theme.of(context).colorScheme;
+    final settings = controller.settings;
+    final isAndroid = !kIsWeb && Platform.isAndroid;
+    final lastPos = controller.lastPositionAt;
+    final regCount = controller.registeredGeofenceCount;
+
+    String fmtTime(DateTime dt) =>
+        '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
 
     return Card(
       child: Padding(
@@ -583,6 +590,83 @@ class _DiagnosticsCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (isAndroid) ...[
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                secondary: const Icon(
+                  Icons.radar_rounded,
+                  color: AppColors.primary,
+                ),
+                title: Text(
+                  isEn
+                      ? 'Active Background Monitoring (Recommended)'
+                      : 'المراقبة النشطة الفورية بالخلفية (موصى به)',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13.5,
+                  ),
+                ),
+                subtitle: Text(
+                  isEn
+                      ? 'Shows a quiet notification so Samsung/Android detects arrival instantly with the screen off.'
+                      : 'يُبقي إشعاراً صامتاً بسيطاً ليمنع سامسونج وأندرويد من إيقاف الرصد والشاشة مغلقة.',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                value: settings.highAccuracyBackgroundMode,
+                onChanged: (v) => controller.updateSettings(
+                  settings.copyWith(highAccuracyBackgroundMode: v),
+                ),
+              ),
+              const Divider(height: 16),
+            ],
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (isAndroid)
+                  Chip(
+                    avatar: Icon(
+                      controller.isBackgroundServiceRunning
+                          ? Icons.check_circle_rounded
+                          : Icons.pause_circle_outline_rounded,
+                      size: 16,
+                      color: controller.isBackgroundServiceRunning
+                          ? AppColors.success
+                          : AppColors.warning,
+                    ),
+                    label: Text(
+                      controller.isBackgroundServiceRunning
+                          ? (isEn
+                                ? 'Live monitor: ON'
+                                : 'الخدمة النشطة: تعمل ✓')
+                          : (isEn
+                                ? 'Live monitor: OFF'
+                                : 'الخدمة النشطة: متوقفة'),
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+                Chip(
+                  avatar: const Icon(Icons.my_location_rounded, size: 16),
+                  label: Text(
+                    isEn
+                        ? 'OS Geofences: ${regCount ?? '-'}'
+                        : 'المسجّل بالنظام: ${regCount ?? '-'}',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                ),
+                if (lastPos != null)
+                  Chip(
+                    avatar: const Icon(Icons.schedule_rounded, size: 16),
+                    label: Text(
+                      isEn
+                          ? 'Last GPS: ${fmtTime(lastPos)}'
+                          : 'آخر تحديث GPS: ${fmtTime(lastPos)}',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
             if (syncError != null) ...[
               Container(
                 padding: const EdgeInsets.all(10),
