@@ -608,6 +608,9 @@ class AppController extends ChangeNotifier {
   Future<void> _evaluateLivePosition(Position pos) async {
     final now = DateTime.now();
 
+    // تجاهل القراءات الضعيفة (أبراج المحمول) لمنع الإشعارات المكررة داخل المبنى.
+    if (pos.accuracy > 100) return;
+
     // مزامنة الحالة من القرص لمنع تكرار الإشعار بين السياج الأصلي وخدمة المراقبة النشطة.
     final storage = _storage;
     if (storage != null) {
@@ -638,6 +641,18 @@ class AppController extends ChangeNotifier {
             'تخطي إشعار ${t.eventType.shortLabelAr} (${t.location.name}): ${t.skipReason ?? "غير مسموح"}',
           );
           continue;
+        }
+        // لو تم تأكيد بصمة حضور لنفس الموقع خلال آخر 3 ساعات، لا نكرر التنبيه.
+        if (t.eventType == AttendanceEventType.enter) {
+          final confirmedRecently = _records.any(
+            (r) =>
+                !r.isSimulated &&
+                r.locationId == t.location.id &&
+                r.eventType == AttendanceEventType.enter &&
+                r.status == AttendanceStatus.confirmed &&
+                now.difference(r.triggeredAt).inMinutes < 180,
+          );
+          if (confirmedRecently) continue;
         }
         await _storage?.addDiagLog(
           'رصد حي ${t.eventType.shortLabelAr} (${t.location.name}) على بعد ${t.distanceMeters.round()}م',

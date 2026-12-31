@@ -57,7 +57,8 @@ class BasmatiMonitorService : Service() {
 
     companion object {
         const val TAG = "BasmatiMonitorService"
-        const val MONITOR_CHANNEL_ID = "basmati_monitor_fg_channel"
+        const val MONITOR_CHANNEL_ID = "basmati_monitor_min_channel"
+        const val OLD_MONITOR_CHANNEL_ID = "basmati_monitor_fg_channel"
         const val MONITOR_NOTIF_ID = 7701
 
         const val NORMAL_CHANNEL_ID = "basma_normal_channel"
@@ -463,6 +464,10 @@ class BasmatiMonitorService : Service() {
     private var lastNearestDistance = Double.MAX_VALUE
     @Volatile
     private var lastSmartSaver = true
+    @Volatile
+    private var lastFusedFixMs = 0L
+    private val pendingExitAtMs = mutableMapOf<String, Long>()
+    private val lastAlertAtMs = mutableMapOf<String, Long>()
 
     private val periodicCheckRunnable = object : Runnable {
         override fun run() {
@@ -473,8 +478,11 @@ class BasmatiMonitorService : Service() {
                 return
             }
             checkWifiOnly()
-            requestSingleFusedFix()
-            val delayMs = if (lastSmartSaver && lastNearestDistance > 2000.0) 60_000L else 25_000L
+            // نطلب قراءة جديدة فقط إذا لم يصل تحديث تلقائي من Fused مؤخراً لتقليل التذبذب والبطارية.
+            if (System.currentTimeMillis() - lastFusedFixMs > 25_000L) {
+                requestSingleFusedFix()
+            }
+            val delayMs = if (lastSmartSaver && lastNearestDistance > 2000.0) 90_000L else 30_000L
             mainHandler.postDelayed(this, delayMs)
         }
     }
@@ -492,13 +500,13 @@ class BasmatiMonitorService : Service() {
             return START_NOT_STICKY
         }
 
-        promoteForeground("بصمتي تراقب موقع العمل", "جاري تفعيل الرصد الفوري في الخلفية...")
+        promoteForeground("بصمتي", "نشط بالخلفية")
 
         if (!isRunning) {
             isRunning = true
             startLocationUpdates()
             mainHandler.removeCallbacks(periodicCheckRunnable)
-            mainHandler.postDelayed(periodicCheckRunnable, 15_000L)
+            mainHandler.postDelayed(periodicCheckRunnable, 30_000L)
             addNativeLog(this, "بدأت الخدمة الأصلية في الخلفية بنجاح ✓")
         } else {
             requestSingleFusedFix()
@@ -533,15 +541,21 @@ class BasmatiMonitorService : Service() {
     private fun createMonitorChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        try {
+            nm.deleteNotificationChannel(OLD_MONITOR_CHANNEL_ID)
+        } catch (_: Exception) {}
         if (nm.getNotificationChannel(MONITOR_CHANNEL_ID) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(
                     MONITOR_CHANNEL_ID,
-                    "مراقبة بصمتي بالخلفية",
-                    NotificationManager.IMPORTANCE_LOW,
+                    "مراقبة بصمتي (مخفي صامت)",
+                    NotificationManager.IMPORTANCE_MIN,
                 ).apply {
-                    description = "Quiet ongoing status so Android never kills arrival detection"
+                    description = "Hidden minimal status inside notification shade only"
                     setShowBadge(false)
+                    enableVibration(false)
+                    setSound(null, null)
+                    lockscreenVisibility = Notification.VISIBILITY_SECRET
                 },
             )
         }
@@ -563,7 +577,10 @@ class BasmatiMonitorService : Service() {
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
     }
@@ -598,38 +615,27 @@ class BasmatiMonitorService : Service() {
         if (!hasLocationPermission(this)) return
 
         try {
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 20_000L)
-                .setMinUpdateIntervalMillis(10_000L)
-                .setMinUpdateDistanceMeters(0f)
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 30_000L)
+                .setMinUpdateIntervalMillis(15_000L)
+                .setMinUpdateDistanceMeters(10f)
                 .build()
             fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
         } catch (e: Exception) {
-            addNativeLog(this, "فشل FusedLocation، تفعيل LocationManager البديل: ${e.message}")
+            addNativeLog(this, "فشل FusedLocation، تفعيل GPS البديل: ${e.message}")
+            try {
+                locationManager?.let { lm ->
+                    if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                        lm.requestLocationUpdates(
+                            LocationManager.GPS_PROVIDER,
+                            30_000L,
+                            15f,
+                            legacyListener,
+                            Looper.getMainLooper(),
+                        )
+                    }
+                }
+            } catch (_: Exception) {}
         }
-
-        // احتياطي خفيف عبر LocationManager (Network + GPS) في حالة تأخر Google Play Services.
-        try {
-            locationManager?.let { lm ->
-                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    lm.requestLocationUpdates(
-                        LocationManager.NETWORK_PROVIDER,
-                        30_000L,
-                        15f,
-                        legacyListener,
-                        Looper.getMainLooper(),
-                    )
-                }
-                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    lm.requestLocationUpdates(
-                        LocationManager.GPS_PROVIDER,
-                        30_000L,
-                        15f,
-                        legacyListener,
-                        Looper.getMainLooper(),
-                    )
-                }
-            }
-        } catch (_: Exception) {}
 
         requestSingleFusedFix()
     }
@@ -638,12 +644,7 @@ class BasmatiMonitorService : Service() {
     private fun requestSingleFusedFix() {
         if (!hasLocationPermission(this)) return
         try {
-            fusedClient.lastLocation.addOnSuccessListener { loc ->
-                if (loc != null && (System.currentTimeMillis() - loc.time) < 90_000L) {
-                    handleLocation(loc, "FusedLast")
-                }
-            }
-            fusedClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
+            fusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
                 .addOnSuccessListener { loc ->
                     if (loc != null) handleLocation(loc, "FusedNow")
                 }
@@ -742,8 +743,39 @@ class BasmatiMonitorService : Service() {
         }
     }
 
+    private fun hasRecentConfirmedEvent(
+        prefs: android.content.SharedPreferences,
+        locId: String,
+        eventType: String,
+        withinMs: Long,
+    ): Boolean {
+        return try {
+            val arr = JSONArray(prefs.getString(KEY_RECORDS, "[]") ?: "[]")
+            val parser = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+            val nowMs = System.currentTimeMillis()
+            for (i in 0 until min(arr.length(), 25)) {
+                val r = arr.optJSONObject(i) ?: continue
+                if (r.optBoolean("isSimulated", false)) continue
+                if (r.optString("locationId") != locId) continue
+                if (r.optString("eventType") != eventType) continue
+                if (r.optString("status") != "confirmed") continue
+                val tsRaw = r.optString("triggeredAt", "")
+                if (tsRaw.length >= 19) {
+                    val dt = parser.parse(tsRaw.substring(0, 19)) ?: continue
+                    if (nowMs - dt.time in 0..withinMs) return true
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun evaluatePosition(lat: Double, lon: Double, accuracy: Float, provider: String) {
         synchronized(lock) {
+            if (provider.startsWith("Fused")) {
+                lastFusedFixMs = System.currentTimeMillis()
+            }
             val prefs = getSharedPreferences(FLUTTER_PREFS, Context.MODE_PRIVATE)
             val locsRaw = prefs.getString(KEY_LOCATIONS, null) ?: return
             val settingsRaw = prefs.getString(KEY_SETTINGS, null)
@@ -761,16 +793,24 @@ class BasmatiMonitorService : Service() {
             val enableVibration = settings.optBoolean("enableVibration", true)
             val locs = try { JSONArray(locsRaw) } catch (_: Exception) { return }
             val nowCal = Calendar.getInstance()
+            val nowMs = nowCal.timeInMillis
+            val wifiSsid = currentWifiSsid()
 
             var nearestDist = Double.MAX_VALUE
             var nearestName = ""
             var changed = false
 
+            // نرفض القراءات الضعيفة (أبراج المحمول) عند اتخاذ قرار دخول أو خروج حتى لا يحدث تكرار.
+            val reliableFix = accuracy <= 100f
+
             for (i in 0 until locs.length()) {
                 val loc = locs.optJSONObject(i) ?: continue
                 if (!loc.optBoolean("isEnabled", true)) continue
+                val locId = loc.optString("id", "")
                 val name = loc.optString("name", "موقع عمل")
                 val wasInside = loc.optBoolean("currentlyInside", false)
+                val targetSsid = loc.optString("wifiSsid", "").trim().removePrefix("\"").removeSuffix("\"")
+                val onWorkWifi = wifiSsid != null && targetSsid.isNotEmpty() && wifiSsid.equals(targetSsid, ignoreCase = true)
 
                 val dist = distanceToLocation(loc, lat, lon)
                 if (dist < nearestDist) {
@@ -778,40 +818,84 @@ class BasmatiMonitorService : Service() {
                     nearestName = name
                 }
 
-                val isInside = isInsideLocation(loc, lat, lon, wasInside, hysteresis)
-                if (wasInside != isInside) {
-                    val eventType = if (isInside) "enter" else "exit"
-                    loc.put("currentlyInside", isInside)
-                    loc.put("lastTransitionAt", isoNow(nowCal.time))
-                    changed = true
+                if (!reliableFix) continue
 
-                    val skipReason = checkShouldAlert(loc, eventType, settings, globalSched, nowCal)
-                    if (skipReason != null) {
-                        addNativeLog(
-                            this,
-                            "تخطي ${if (isInside) "حضور" else "انصراف"} ($name) [${dist.toInt()}م]: $skipReason",
-                        )
+                val exitHyst = max(hysteresis, 45.0)
+                val isInside = isInsideLocation(loc, lat, lon, wasInside, exitHyst)
+
+                if (wasInside == isInside) {
+                    if (isInside) pendingExitAtMs.remove(locId)
+                    continue
+                }
+
+                // إذا كنت متصلاً بواي فاي العمل، نتجاهل أي قراءة GPS تقول إنك خرجت!
+                if (!isInside && onWorkWifi) {
+                    pendingExitAtMs.remove(locId)
+                    continue
+                }
+
+                // تأكيد الخروج بقراءتين متتاليتين يفصل بينهما 25 ثانية على الأقل لمنع التذبذب داخل المبنى.
+                if (!isInside) {
+                    val firstOutside = pendingExitAtMs[locId]
+                    if (firstOutside == null) {
+                        pendingExitAtMs[locId] = nowMs
                         continue
                     }
-
-                    triggerNativeAlert(
-                        prefs = prefs,
-                        loc = loc,
-                        eventType = eventType,
-                        distanceMeters = dist,
-                        nowCal = nowCal,
-                        globalSched = globalSched,
-                        isEn = isEn,
-                        enableSound = enableSound,
-                        enableVibration = enableVibration,
-                        note = if (isEn) "Background auto-detect ($provider)" else "رصد تلقائي بالخلفية ($provider)",
-                    )
+                    if (nowMs - firstOutside < 25_000L) {
+                        continue
+                    }
+                    pendingExitAtMs.remove(locId)
+                } else {
+                    pendingExitAtMs.remove(locId)
                 }
+
+                val eventType = if (isInside) "enter" else "exit"
+                loc.put("currentlyInside", isInside)
+                loc.put("lastTransitionAt", isoNow(nowCal.time))
+                changed = true
+
+                // منع تكرار نفس نوع الإشعار لنفس الموقع خلال 10 دقائق.
+                val cooldownKey = "$locId:$eventType"
+                val prevAlert = lastAlertAtMs[cooldownKey] ?: 0L
+                if (nowMs - prevAlert < 10 * 60_000L) {
+                    addNativeLog(this, "تخطي تكرار $eventType ($name): داخل فترة التهدئة (10 د)")
+                    continue
+                }
+
+                // لو المستخدم أكّد بصمة الحضور بالفعل خلال آخر 3 ساعات، لا نرسل إشعار حضور مرة أخرى!
+                if (eventType == "enter" && hasRecentConfirmedEvent(prefs, locId, "enter", 3 * 60 * 60_000L)) {
+                    addNativeLog(this, "تخطي حضور ($name): تم تأكيد بصمة الحضور مسبقاً")
+                    continue
+                }
+
+                val skipReason = checkShouldAlert(loc, eventType, settings, globalSched, nowCal)
+                if (skipReason != null) {
+                    addNativeLog(
+                        this,
+                        "تخطي ${if (isInside) "حضور" else "انصراف"} ($name) [${dist.toInt()}م]: $skipReason",
+                    )
+                    continue
+                }
+
+                lastAlertAtMs[cooldownKey] = nowMs
+                triggerNativeAlert(
+                    prefs = prefs,
+                    loc = loc,
+                    eventType = eventType,
+                    distanceMeters = dist,
+                    nowCal = nowCal,
+                    globalSched = globalSched,
+                    isEn = isEn,
+                    enableSound = enableSound,
+                    enableVibration = enableVibration,
+                    note = if (isEn) "Background auto-detect ($provider)" else "رصد تلقائي بالخلفية ($provider)",
+                )
             }
 
             if (changed) {
                 prefs.edit().putString(KEY_LOCATIONS, locs.toString()).commit()
             }
+            lastNearestDistance = nearestDist
 
             val nativePrefs = getSharedPreferences(NATIVE_PREFS, Context.MODE_PRIVATE)
             nativePrefs.edit()
@@ -823,13 +907,13 @@ class BasmatiMonitorService : Service() {
 
             if (nearestName.isNotEmpty()) {
                 val timeStr = SimpleDateFormat("HH:mm", Locale.US).format(nowCal.time)
-                val title = if (isEn) "Basmati is monitoring work" else "بصمتي تراقب موقع العمل"
-                val text = if (isEn) {
-                    "Last check $timeStr • ${nearestDist.toInt()}m from $nearestName"
+                val distTxt = if (nearestDist >= 1000.0) {
+                    String.format(Locale.US, "%.1f", nearestDist / 1000.0) + (if (isEn) "km" else "كم")
                 } else {
-                    "آخر فحص $timeStr • بُعدك ${nearestDist.toInt()}م عن $nearestName"
+                    "${nearestDist.toInt()}" + (if (isEn) "m" else "م")
                 }
-                promoteForeground(title, text)
+                val title = if (isEn) "Basmati • $distTxt ($timeStr)" else "بصمتي • $distTxt ($timeStr)"
+                promoteForeground(title, "")
             }
         }
     }

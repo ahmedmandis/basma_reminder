@@ -156,6 +156,23 @@ Future<void> geofenceTriggeredCallback(GeofenceCallbackParams params) async {
         continue;
       }
 
+      if (resolvedEvent == AttendanceEventType.enter) {
+        final confirmedRecently = storage.loadRecords().any(
+          (r) =>
+              !r.isSimulated &&
+              r.locationId == loc.id &&
+              r.eventType == AttendanceEventType.enter &&
+              r.status == AttendanceStatus.confirmed &&
+              now.difference(r.triggeredAt).inMinutes < 180,
+        );
+        if (confirmedRecently) {
+          await storage.addDiagLog(
+            'تخطي حضور (${loc.name}): تم تأكيد بصمة الحضور مسبقاً',
+          );
+          continue;
+        }
+      }
+
       double? distance;
       if (fixLat != null && fixLon != null) {
         distance = GeofenceEngine.distanceToLocation(
