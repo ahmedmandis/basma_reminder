@@ -7,7 +7,9 @@ import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
 import '../services/app_controller.dart';
+import '../services/egypt_holidays.dart';
 import '../theme/app_theme.dart';
+import '../utils/formatters.dart';
 import '../widgets/shift_schedule_editor.dart';
 
 class SettingsScreen extends StatelessWidget {
@@ -210,6 +212,236 @@ class SettingsScreen extends StatelessWidget {
                             ? 'Test Alarm in 10 Seconds'
                             : 'اختبار المنبه بعد 10 ثواني',
                       ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
+          // --- مميزات ذكية وتنبيهات متقدمة (v1.3.0) ---
+          _SectionTitle(
+            isEn
+                ? 'Smart Alerts, Holidays & Battery'
+                : 'التنبيهات الذكية والإجازات الرسمية',
+          ),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(
+                      Icons.alarm_on_rounded,
+                      color: AppColors.primary,
+                    ),
+                    title: Text(
+                      isEn
+                          ? 'Pre-Shift Punch Reminder'
+                          : 'تذكير قبل موعد البصمة',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    subtitle: Text(
+                      isEn
+                          ? 'Remind me ${settings.preShiftReminderMinutes} min before shift starts'
+                          : 'فكّرني قبل بداية الوردية بـ ${settings.preShiftReminderMinutes} دقيقة',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    value: settings.preShiftReminderEnabled,
+                    onChanged: (v) => controller.updateSettings(
+                      settings.copyWith(preShiftReminderEnabled: v),
+                    ),
+                  ),
+                  if (settings.preShiftReminderEnabled) ...[
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        for (final m in [5, 10, 15, 20, 30])
+                          ChoiceChip(
+                            label: Text(
+                              isEn ? '${m}m' : '$m د',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            selected: settings.preShiftReminderMinutes == m,
+                            onSelected: (_) => controller.updateSettings(
+                              settings.copyWith(preShiftReminderMinutes: m),
+                            ),
+                          ),
+                      ],
+                    ),
+                    Slider(
+                      value: settings.preShiftReminderMinutes
+                          .toDouble()
+                          .clamp(1, 60),
+                      min: 1,
+                      max: 60,
+                      divisions: 59,
+                      label: isEn
+                          ? '${settings.preShiftReminderMinutes} min'
+                          : '${settings.preShiftReminderMinutes} د',
+                      onChanged: (v) => controller.updateSettings(
+                        settings.copyWith(preShiftReminderMinutes: v.round()),
+                      ),
+                    ),
+                  ],
+                  const Divider(height: 20),
+                  Text(
+                    isEn
+                        ? 'Alarm Tone / Silent Mode Override'
+                        : 'نمط صوت المنبه / تجاوز الصامت',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13.5,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SegmentedButton<String>(
+                    segments: [
+                      ButtonSegment(
+                        value: 'alarm',
+                        label: Text(isEn ? 'Alarm' : 'منبه (تجاوز الصامت)'),
+                      ),
+                      ButtonSegment(
+                        value: 'ringtone',
+                        label: Text(isEn ? 'Ring' : 'رنين'),
+                      ),
+                      ButtonSegment(
+                        value: 'notification',
+                        label: Text(isEn ? 'Alert' : 'عادي'),
+                      ),
+                    ],
+                    selected: {settings.alarmToneMode},
+                    onSelectionChanged: (sel) => controller.updateSettings(
+                      settings.copyWith(alarmToneMode: sel.first),
+                    ),
+                  ),
+                  const Divider(height: 20),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      isEn
+                          ? '20-min Safety Check'
+                          : 'تذكير أمان إضافي إذا نسيت البصمة',
+                    ),
+                    subtitle: Text(
+                      isEn
+                          ? 'Extra strong alert after ${settings.safetyCheckMinutes} min if still unconfirmed'
+                          : 'يرسل تنبيهاً قوياً بعد ${settings.safetyCheckMinutes} دقيقة إذا لم تؤكد البصمة',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    value: settings.safetyCheckEnabled,
+                    onChanged: (v) => controller.updateSettings(
+                      settings.copyWith(safetyCheckEnabled: v),
+                    ),
+                  ),
+                  if (settings.safetyCheckEnabled)
+                    Slider(
+                      value: settings.safetyCheckMinutes.toDouble().clamp(10, 45),
+                      min: 10,
+                      max: 45,
+                      divisions: 7,
+                      label: '${settings.safetyCheckMinutes}m',
+                      onChanged: (v) => controller.updateSettings(
+                        settings.copyWith(safetyCheckMinutes: v.round()),
+                      ),
+                    ),
+                  const Divider(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      isEn
+                          ? 'Skip Egypt Official Holidays'
+                          : 'إيقاف التنبيهات في الإجازات الرسمية (مصر)',
+                    ),
+                    subtitle: Text(
+                      () {
+                        final next = EgyptHolidays.upcoming(limit: 2);
+                        if (next.isEmpty) {
+                          return isEn ? '2026–2027 calendar' : 'تقويم 2026–2027';
+                        }
+                        return next
+                            .map(
+                              (h) =>
+                                  '${h.name(isEn: isEn)} (${formatDate(h.date, isEn: isEn)})',
+                            )
+                            .join(' • ');
+                      }(),
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    value: settings.skipEgyptianHolidays,
+                    onChanged: (v) => controller.updateSettings(
+                      settings.copyWith(skipEgyptianHolidays: v),
+                    ),
+                  ),
+                  const Divider(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      isEn
+                          ? 'Smart Battery Saver'
+                          : 'وضع توفير البطارية الذكي',
+                    ),
+                    subtitle: Text(
+                      isEn
+                          ? 'Reduces GPS polling when far from work or outside shift hours'
+                          : 'يخفف استهلاك الـ GPS عند البُعد عن العمل أو خارج وقت الوردية',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                    value: settings.smartBatterySaver,
+                    onChanged: (v) => controller.updateSettings(
+                      settings.copyWith(smartBatterySaver: v),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
+          // --- رصيد الإجازات ---
+          _SectionTitle(isEn ? 'Leave Balance' : 'رصيد الإجازات'),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                children: [
+                  _LeaveCounterRow(
+                    label: isEn ? 'Annual Leave Used' : 'الإجازة السنوية المستخدمة',
+                    used: settings.annualLeaveUsed,
+                    total: settings.annualLeaveTotal,
+                    isEn: isEn,
+                    onChange: (v) => controller.updateSettings(
+                      settings.copyWith(annualLeaveUsed: v.clamp(0, 60)),
+                    ),
+                  ),
+                  const Divider(height: 12),
+                  _LeaveCounterRow(
+                    label: isEn ? 'Casual Leave Used' : 'الإجازة العارضة المستخدمة',
+                    used: settings.casualLeaveUsed,
+                    total: settings.casualLeaveTotal,
+                    isEn: isEn,
+                    onChange: (v) => controller.updateSettings(
+                      settings.copyWith(casualLeaveUsed: v.clamp(0, 30)),
+                    ),
+                  ),
+                  const Divider(height: 12),
+                  _LeaveCounterRow(
+                    label: isEn ? 'Sick Leave Used' : 'الإجازة المرضية المستخدمة',
+                    used: settings.sickLeaveUsed,
+                    total: null,
+                    isEn: isEn,
+                    onChange: (v) => controller.updateSettings(
+                      settings.copyWith(sickLeaveUsed: v.clamp(0, 90)),
                     ),
                   ),
                 ],
@@ -664,6 +896,16 @@ class _DiagnosticsCard extends StatelessWidget {
                       style: const TextStyle(fontSize: 11.5),
                     ),
                   ),
+                if (controller.nativeStatus.lastDistance != null)
+                  Chip(
+                    avatar: const Icon(Icons.straighten_rounded, size: 16),
+                    label: Text(
+                      isEn
+                          ? '${controller.nativeStatus.lastDistance!.round()}m (${controller.nativeStatus.lastProvider ?? ''})'
+                          : 'المسافة: ${controller.nativeStatus.lastDistance!.round()}م (${controller.nativeStatus.lastProvider ?? ''})',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
               ],
             ),
             const SizedBox(height: 10),
@@ -808,6 +1050,74 @@ class _DiagnosticsCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _LeaveCounterRow extends StatelessWidget {
+  final String label;
+  final int used;
+  final int? total;
+  final bool isEn;
+  final ValueChanged<int> onChange;
+
+  const _LeaveCounterRow({
+    required this.label,
+    required this.used,
+    required this.total,
+    required this.isEn,
+    required this.onChange,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final remaining = total != null ? (total! - used).clamp(0, total!) : null;
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
+              if (remaining != null)
+                Text(
+                  isEn
+                      ? '$remaining of $total day(s) remaining'
+                      : 'المتبقي: $remaining من $total يوم',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: remaining <= 3
+                        ? AppColors.danger
+                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        IconButton.outlined(
+          visualDensity: VisualDensity.compact,
+          onPressed: used > 0 ? () => onChange(used - 1) : null,
+          icon: const Icon(Icons.remove_rounded, size: 18),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Text(
+            '$used',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+          ),
+        ),
+        IconButton.outlined(
+          visualDensity: VisualDensity.compact,
+          onPressed: () => onChange(used + 1),
+          icon: const Icon(Icons.add_rounded, size: 18),
+        ),
+      ],
     );
   }
 }

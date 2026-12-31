@@ -20,7 +20,16 @@ class HistoryScreen extends StatefulWidget {
 class _HistoryScreenState extends State<HistoryScreen> {
   DateTime _selectedMonth = DateTime(DateTime.now().year, DateTime.now().month);
   bool _includeSimulated = true;
+  String _searchQuery = '';
+  String _activeFilter = 'all'; // all | enter | exit | late | pending | confirmed | photo
+  final TextEditingController _searchCtrl = TextEditingController();
   final ImagePicker _picker = ImagePicker();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
 
   void _shiftMonth(int delta) {
     setState(() {
@@ -487,12 +496,39 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final controller = context.watch<AppController>();
     final s = AppStrings.of(context);
     final isEn = s.isEn;
+    final q = _searchQuery.trim().toLowerCase();
     final filtered = controller.records.where((r) {
       final sameMonth =
           r.triggeredAt.year == _selectedMonth.year &&
           r.triggeredAt.month == _selectedMonth.month;
       if (!sameMonth) return false;
       if (!_includeSimulated && r.isSimulated) return false;
+      switch (_activeFilter) {
+        case 'enter':
+          if (r.eventType != AttendanceEventType.enter) return false;
+          break;
+        case 'exit':
+          if (r.eventType != AttendanceEventType.exit) return false;
+          break;
+        case 'late':
+          if (!r.isLate) return false;
+          break;
+        case 'pending':
+          if (r.status != AttendanceStatus.pending) return false;
+          break;
+        case 'confirmed':
+          if (r.status != AttendanceStatus.confirmed) return false;
+          break;
+        case 'photo':
+          if (r.photoPath == null || r.photoPath!.isEmpty) return false;
+          break;
+      }
+      if (q.isNotEmpty) {
+        final hay =
+            '${r.locationName} ${r.note ?? ''} ${formatIsoDateKey(r.triggeredAt)}'
+                .toLowerCase();
+        if (!hay.contains(q)) return false;
+      }
       return true;
     }).toList();
 
@@ -620,6 +656,57 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _searchCtrl,
+            onChanged: (v) => setState(() => _searchQuery = v),
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              suffixIcon: _searchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() => _searchQuery = '');
+                      },
+                    )
+                  : null,
+              hintText: isEn
+                  ? 'Search location, note, or date...'
+                  : 'ابحث باسم الموقع أو الملاحظة أو التاريخ...',
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 38,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                for (final f in [
+                  ('all', isEn ? 'All' : 'الكل'),
+                  ('enter', isEn ? 'Check-in' : 'حضور'),
+                  ('exit', isEn ? 'Check-out' : 'انصراف'),
+                  ('late', isEn ? 'Late' : 'متأخر'),
+                  ('pending', isEn ? 'Pending' : 'معلّق'),
+                  ('confirmed', isEn ? 'Confirmed' : 'مؤكّد'),
+                  ('photo', isEn ? 'With Photo' : 'بصورة'),
+                ])
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: ChoiceChip(
+                      label: Text(f.$2, style: const TextStyle(fontSize: 12)),
+                      selected: _activeFilter == f.$1,
+                      onSelected: (_) => setState(() => _activeFilter = f.$1),
+                    ),
+                  ),
+              ],
+            ),
           ),
           const SizedBox(height: 6),
           Row(

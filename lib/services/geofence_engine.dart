@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import '../models/models.dart';
+import 'egypt_holidays.dart';
 
 /// نتيجة انتقال المستخدم داخل أو خارج سياج جغرافي (دائرة أو مضلع).
 class GeofenceTransition {
@@ -314,6 +315,15 @@ class GeofenceEngine {
     }
     if (eventType == AttendanceEventType.exit && !location.notifyOnExit) {
       return (shouldAlert: false, reason: 'تنبيه المغادرة معطّل لهذا الموقع');
+    }
+    if (settings.skipEgyptianHolidays) {
+      final holiday = EgyptHolidays.holidayForDate(timestamp);
+      if (holiday != null) {
+        return (
+          shouldAlert: false,
+          reason: 'إجازة رسمية في مصر: ${holiday.nameAr}',
+        );
+      }
     }
     if (location.useSchedule) {
       final schedule = location.effectiveSchedule(settings.globalSchedule);

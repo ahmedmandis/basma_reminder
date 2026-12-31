@@ -1,9 +1,11 @@
 import 'package:basma_reminder/main.dart';
 import 'package:basma_reminder/models/models.dart';
+import 'package:basma_reminder/services/ai_assistant_service.dart';
 import 'package:basma_reminder/services/app_controller.dart';
 import 'package:basma_reminder/services/backup_service.dart';
 import 'package:basma_reminder/services/export_service.dart';
 import 'package:basma_reminder/services/geofence_engine.dart';
+import 'package:basma_reminder/services/notification_service.dart';
 import 'package:basma_reminder/services/storage_service.dart';
 import 'package:basma_reminder/services/wifi_service.dart';
 import 'package:basma_reminder/widgets/shift_calendar_widget.dart';
@@ -533,6 +535,100 @@ void main() {
         AppSettings.fromMap(disabled.toMap()).highAccuracyBackgroundMode,
         isFalse,
       );
+    });
+  });
+
+  group('v1.3.0 features & Smart AI', () {
+    test('skips alerts on Egyptian official holidays when enabled', () {
+      final settings = AppSettings.defaults().copyWith(
+        skipEgyptianHolidays: true,
+      );
+      const loc = WorkLocation(
+        id: 'hq',
+        name: 'HQ',
+        latitude: 30.0444,
+        longitude: 31.2357,
+      );
+      // 25 يناير 2027 (ثورة 25 يناير وعيد الشرطة - يوم إثنين عادي)
+      final jan25 = DateTime(2027, 1, 25, 8, 10);
+      final decision = GeofenceEngine.shouldTriggerAlert(
+        location: loc,
+        eventType: AttendanceEventType.enter,
+        settings: settings,
+        timestamp: jan25,
+      );
+      expect(decision.shouldAlert, isFalse);
+      expect(decision.reason, contains('إجازة رسمية'));
+    });
+
+    test('round-trips Shift Swap & v1.3.0 AppSettings fields', () {
+      final swap = ShiftAssignment(
+        id: 'sw1',
+        startDate: DateTime(2026, 12, 31),
+        endDate: DateTime(2026, 12, 31),
+        shiftIndex: 1,
+        isSwapped: true,
+        swappedWith: 'Ahmed',
+      );
+      final parsedSwap = ShiftAssignment.fromMap(swap.toMap());
+      expect(parsedSwap.isSwapped, isTrue);
+      expect(parsedSwap.swappedWith, 'Ahmed');
+
+      final settings = AppSettings.defaults().copyWith(
+        skipEgyptianHolidays: false,
+        smartBatterySaver: false,
+        safetyCheckEnabled: true,
+        safetyCheckMinutes: 25,
+        alarmToneMode: 'ringtone',
+        annualLeaveUsed: 4,
+        casualLeaveUsed: 2,
+      );
+      final parsed = AppSettings.fromMap(settings.toMap());
+      expect(parsed.skipEgyptianHolidays, isFalse);
+      expect(parsed.smartBatterySaver, isFalse);
+      expect(parsed.safetyCheckMinutes, 25);
+      expect(parsed.alarmToneMode, 'ringtone');
+      expect(parsed.annualLeaveUsed, 4);
+      expect(parsed.casualLeaveUsed, 2);
+    });
+
+    test('AI Assistant computes insights and executes tomorrow leave', () async {
+      SharedPreferences.setMockInitialValues({});
+      final storage = await StorageService.create();
+      final controller = AppController(storage);
+
+      final reply = await AiAssistantService.answerQuery(
+        'اعمل بكرة إجازة',
+        controller,
+      );
+      expect(reply.actionExecuted, isTrue);
+      expect(controller.settings.annualLeaveUsed, 1);
+
+      final balReply = await AiAssistantService.answerQuery(
+        'رصيد إجازاتي كام؟',
+        controller,
+      );
+      expect(balReply.text, contains('20'));
+    });
+
+    test('computes upcoming pre-shift reminder times respecting offsets & holidays', () {
+      final settings = AppSettings.defaults().copyWith(
+        preShiftReminderEnabled: true,
+        preShiftReminderMinutes: 5,
+        skipEgyptianHolidays: true,
+      );
+      // 2027-01-24 (الأحد) الساعة 07:00 صباحاً -> دوام الأحد 08:00 يذكّر 07:55،
+      // والاثنين 2027-01-25 إجازة رسمية في مصر فيُتخطّى!
+      final now = DateTime(2027, 1, 24, 7, 0);
+      final times = NotificationService.computeUpcomingPreShiftTimes(
+        settings: settings,
+        nowOverride: now,
+        daysAhead: 3,
+      );
+      expect(times.isNotEmpty, isTrue);
+      expect(times.first.remindAt, DateTime(2027, 1, 24, 7, 55));
+      expect(times.any((t) => t.shiftStart.day == 25), isFalse);
+      expect(times.any((t) => t.shiftStart.day == 26), isTrue);
     });
   });
 }

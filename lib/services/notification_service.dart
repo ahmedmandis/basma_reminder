@@ -8,6 +8,8 @@ import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../models/models.dart';
+import '../utils/formatters.dart';
+import 'egypt_holidays.dart';
 import 'storage_service.dart';
 
 const String kConfirmPunchActionId = 'CONFIRM_PUNCH';
@@ -17,6 +19,7 @@ const String _kNormalChannelId = 'basma_normal_channel';
 const String _kAlarmChannelId = 'basma_alarm_channel';
 const int _kPrimaryNotificationId = 9001;
 const int _kRepeatBaseId = 9100;
+const int _kSafetyCheckNotificationId = 9250;
 const int _kMaxScheduledRepeats = 12;
 
 /// معالج استجابة الإشعار في الخلفية عند الضغط على «تمت البصمة» أو «غفوة».
@@ -361,7 +364,13 @@ class NotificationService {
     required bool enableSound,
     required bool enableVibration,
     required bool isEn,
+    String alarmToneMode = 'alarm',
   }) {
+    final usage = switch (alarmToneMode) {
+      'ringtone' => AudioAttributesUsage.notificationRingtone,
+      'notification' => AudioAttributesUsage.notification,
+      _ => AudioAttributesUsage.alarm,
+    };
     final android = AndroidNotificationDetails(
       isAlarm ? _kAlarmChannelId : _kNormalChannelId,
       isAlarm
@@ -380,9 +389,7 @@ class NotificationService {
       ongoing: isAlarm,
       autoCancel: !isAlarm,
       fullScreenIntent: isAlarm,
-      audioAttributesUsage: isAlarm
-          ? AudioAttributesUsage.alarm
-          : AudioAttributesUsage.notification,
+      audioAttributesUsage: isAlarm ? usage : AudioAttributesUsage.notification,
       additionalFlags: isAlarm ? Int32List.fromList([4]) : null,
       actions: [
         AndroidNotificationAction(
@@ -414,10 +421,11 @@ class NotificationService {
     return NotificationDetails(android: android, iOS: ios);
   }
 
-  /// يلغي الإشعار الرئيسي وكل التذكيرات المتكررة المجدولة.
+  /// يلغي الإشعار الرئيسي وكل التذكيرات المتكررة المجدولة وتذكير الأمان.
   static Future<void> cancelAllReminders() async {
     try {
       await _plugin.cancel(id: _kPrimaryNotificationId);
+      await _plugin.cancel(id: _kSafetyCheckNotificationId);
       for (var i = 1; i <= _kMaxScheduledRepeats; i++) {
         await _plugin.cancel(id: _kRepeatBaseId + i);
       }
@@ -510,6 +518,132 @@ class NotificationService {
       return decoded is Map<String, dynamic> ? decoded : {};
     } catch (_) {
       return {};
+    }
+  }
+
+  static const int _kPreShiftBaseId = 9300;
+  static const int _kMaxPreShiftSlots = 21;
+
+  /// يحسب مواعيد التذكير قبل بداية الوردية خلال الأيام القادمة (يحترم التقويم والإجازات الرسمية).
+  static List<({DateTime remindAt, DateTime shiftStart, ShiftWindow shift})>
+  computeUpcomingPreShiftTimes({
+    required AppSettings settings,
+    DateTime? nowOverride,
+    int daysAhead = 7,
+  }) {
+    final now = nowOverride ?? DateTime.now();
+    final schedule = settings.globalSchedule;
+    final offset = Duration(
+      minutes: settings.preShiftReminderMinutes.clamp(1, 120),
+    );
+    final allShifts = schedule.getShifts();
+    final out = <({DateTime remindAt, DateTime shiftStart, ShiftWindow shift})>[];
+
+    for (var d = 0; d < daysAhead; d++) {
+      final date = DateTime(now.year, now.month, now.day).add(Duration(days: d));
+      if (settings.skipEgyptianHolidays && EgyptHolidays.isHoliday(date)) {
+        continue;
+      }
+
+      final assign = schedule.assignmentForDate(date);
+      List<ShiftWindow> dayShifts;
+      if (assign != null) {
+        if (assign.isDayOff) continue;
+        final matched = allShifts
+            .where((s) => s.index == assign.shiftIndex)
+            .toList();
+        dayShifts = matched;
+      } else if (schedule.workingDays.contains(date.weekday)) {
+        dayShifts = schedule.getActiveShifts();
+      } else {
+        continue;
+      }
+
+      for (final sh in dayShifts) {
+        final shiftStart = DateTime(
+          date.year,
+          date.month,
+          date.day,
+          sh.startHour,
+          sh.startMinute,
+        );
+        final remindAt = shiftStart.subtract(offset);
+        if (remindAt.isAfter(now)) {
+          out.add((remindAt: remindAt, shiftStart: shiftStart, shift: sh));
+        }
+      }
+    }
+
+    out.sort((a, b) => a.remindAt.compareTo(b.remindAt));
+    return out.length > _kMaxPreShiftSlots
+        ? out.sublist(0, _kMaxPreShiftSlots)
+        : out;
+  }
+
+  static Future<void> cancelPreShiftReminders() async {
+    try {
+      for (var i = 0; i < _kMaxPreShiftSlots; i++) {
+        await _plugin.cancel(id: _kPreShiftBaseId + i);
+      }
+    } catch (_) {}
+  }
+
+  /// يجدول إشعاراً قبل بداية كل وردية خلال الأيام الـ 7 القادمة بـ 5 أو 10 دقائق أو حسب اختيار المستخدم.
+  static Future<void> schedulePreShiftReminders({
+    required AppSettings settings,
+  }) async {
+    await initialize();
+    await cancelPreShiftReminders();
+    if (!settings.isMonitoringActive || !settings.preShiftReminderEnabled) {
+      return;
+    }
+
+    final isEn = settings.isEnglish;
+    final mins = settings.preShiftReminderMinutes.clamp(1, 120);
+    final upcoming = computeUpcomingPreShiftTimes(settings: settings);
+    if (upcoming.isEmpty) return;
+
+    final details = _buildDetails(
+      isAlarm: false,
+      enableSound: settings.enableSound,
+      enableVibration: settings.enableVibration,
+      isEn: isEn,
+      alarmToneMode: settings.alarmToneMode,
+    );
+
+    for (var i = 0; i < upcoming.length; i++) {
+      final item = upcoming[i];
+      final shiftName = item.shift.shortName(isEn: isEn);
+      final startTimeStr = formatTime12(item.shiftStart, isEn: isEn);
+      final title = isEn
+          ? '⏰ $mins min until punch-in ($shiftName)'
+          : '⏰ باقي $mins دقيقة على موعد البصمة ($shiftName)';
+      final body = isEn
+          ? 'Your shift starts at $startTimeStr — get ready to punch in.'
+          : 'بداية الوردية الساعة $startTimeStr — استعد لتسجيل بصمة الحضور.';
+      final scheduled = tz.TZDateTime.from(item.remindAt, tz.local);
+
+      try {
+        await _plugin.zonedSchedule(
+          id: _kPreShiftBaseId + i,
+          scheduledDate: scheduled,
+          notificationDetails: details,
+          androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+          title: title,
+          body: body,
+        );
+      } catch (_) {
+        try {
+          await _plugin.zonedSchedule(
+            id: _kPreShiftBaseId + i,
+            scheduledDate: scheduled,
+            notificationDetails: details,
+            androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+            title: title,
+            body: body,
+          );
+        } catch (_) {}
+      }
     }
   }
 }

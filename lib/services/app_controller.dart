@@ -12,6 +12,7 @@ import 'background_geofence_service.dart';
 import 'backup_service.dart';
 import 'export_service.dart';
 import 'geofence_engine.dart';
+import 'native_monitor_service.dart';
 import 'notification_service.dart';
 import 'storage_service.dart';
 import 'widget_service.dart';
@@ -49,7 +50,7 @@ class AppController extends ChangeNotifier {
   Position? _currentPosition;
   String? _currentWifiSsid;
   StreamSubscription<Position>? _positionSub;
-  bool _streamUsesForegroundService = false;
+  NativeMonitorStatus _nativeStatus = const NativeMonitorStatus();
   DateTime? _lastPositionAt;
   DateTime? _lastWifiCheckAt;
   int? _registeredGeofenceCount;
@@ -78,9 +79,18 @@ class AppController extends ChangeNotifier {
   PermissionStatusSnapshot get permissions => _permissions;
   String? get lastSyncMessage => _lastSyncMessage;
   bool get isBusy => _isBusy;
-  bool get isBackgroundServiceRunning =>
-      _positionSub != null && _streamUsesForegroundService;
-  DateTime? get lastPositionAt => _lastPositionAt;
+  NativeMonitorStatus get nativeStatus => _nativeStatus;
+  bool get isBackgroundServiceRunning => NativeMonitorService.isSupported
+      ? _nativeStatus.running
+      : _positionSub != null;
+  DateTime? get lastPositionAt {
+    final a = _nativeStatus.lastFixAt;
+    final b = _lastPositionAt;
+    if (a == null) return b;
+    if (b == null) return a;
+    return a.isAfter(b) ? a : b;
+  }
+
   int? get registeredGeofenceCount => _registeredGeofenceCount;
 
   List<WorkLocation> get enabledLocations =>
@@ -138,6 +148,10 @@ class AppController extends ChangeNotifier {
     } catch (e) {
       debugPrint('syncNativeGeofences init error: $e');
     }
+
+    try {
+      await NotificationService.schedulePreShiftReminders(settings: _settings);
+    } catch (_) {}
 
     await _restartLocationStreamIfPermitted();
     notifyListeners();
@@ -213,6 +227,7 @@ class AppController extends ChangeNotifier {
         ),
       );
       await NotificationService.cancelAllReminders();
+      await NativeMonitorService.cancelNativeAlarms();
       _pendingReminder = null;
       await _storage?.savePendingReminder(null);
     }
@@ -221,6 +236,101 @@ class AppController extends ChangeNotifier {
       globalSchedule: schedule.copyWith(calendarAssignments: list),
     );
     await _storage?.saveSettings(_settings);
+    try {
+      await NotificationService.schedulePreShiftReminders(settings: _settings);
+    } catch (_) {}
+    await _syncWidget();
+    notifyListeners();
+  }
+
+  /// تسجيل إجازة (سنوية / عارضة / مرضية) ليوم محدد مع تحديث رصيد الإجازات.
+  Future<void> markDateAsLeave(
+    DateTime date, {
+    required String leaveType, // 'annual' | 'casual' | 'sick'
+  }) async {
+    final day = DateTime(date.year, date.month, date.day);
+    final schedule = _settings.globalSchedule;
+    final existing = schedule.assignmentForDate(day);
+    final list = [...schedule.calendarAssignments];
+    final wasAlreadyDayOff = existing != null && existing.isDayOff;
+    if (existing != null) {
+      list.removeWhere((a) => a.id == existing.id);
+    }
+    list.add(
+      ShiftAssignment(
+        id: _uuid.v4(),
+        startDate: day,
+        endDate: day,
+        shiftIndex: -1,
+      ),
+    );
+
+    if (isSameDay(day, DateTime.now())) {
+      await NotificationService.cancelAllReminders();
+      await NativeMonitorService.cancelNativeAlarms();
+      _pendingReminder = null;
+      await _storage?.savePendingReminder(null);
+    }
+
+    var annualUsed = _settings.annualLeaveUsed;
+    var casualUsed = _settings.casualLeaveUsed;
+    var sickUsed = _settings.sickLeaveUsed;
+    if (!wasAlreadyDayOff) {
+      switch (leaveType) {
+        case 'casual':
+          casualUsed += 1;
+          break;
+        case 'sick':
+          sickUsed += 1;
+          break;
+        default:
+          annualUsed += 1;
+      }
+    }
+
+    _settings = _settings.copyWith(
+      globalSchedule: schedule.copyWith(calendarAssignments: list),
+      annualLeaveUsed: annualUsed,
+      casualLeaveUsed: casualUsed,
+      sickLeaveUsed: sickUsed,
+    );
+    await _storage?.saveSettings(_settings);
+    try {
+      await NotificationService.schedulePreShiftReminders(settings: _settings);
+    } catch (_) {}
+    await _syncWidget();
+    notifyListeners();
+  }
+
+  /// تبديل وردية يوم محدد مع زميل (Shift Swap).
+  Future<void> swapShiftForDate({
+    required DateTime date,
+    required int newShiftIndex,
+    String? swappedWith,
+  }) async {
+    final day = DateTime(date.year, date.month, date.day);
+    final schedule = _settings.globalSchedule;
+    final list = [...schedule.calendarAssignments]
+      ..removeWhere((a) => a.coversDate(day) && a.dayCount == 1);
+    list.add(
+      ShiftAssignment(
+        id: _uuid.v4(),
+        startDate: day,
+        endDate: day,
+        shiftIndex: newShiftIndex,
+        isSwapped: true,
+        swappedWith: swappedWith?.trim().isEmpty == true
+            ? null
+            : swappedWith?.trim(),
+      ),
+    );
+    _settings = _settings.copyWith(
+      globalSchedule: schedule.copyWith(calendarAssignments: list),
+    );
+    await _storage?.saveSettings(_settings);
+    try {
+      await NotificationService.schedulePreShiftReminders(settings: _settings);
+    } catch (_) {}
     await _syncWidget();
     notifyListeners();
   }
@@ -253,35 +363,55 @@ class AppController extends ChangeNotifier {
         await _syncNativeGeofences().timeout(const Duration(seconds: 6));
       } catch (_) {}
       await _restartLocationStreamIfPermitted();
-    } else if (_positionSub == null &&
+    } else if ((_positionSub == null ||
+            (NativeMonitorService.isSupported &&
+                _settings.highAccuracyBackgroundMode &&
+                !_nativeStatus.running)) &&
         (_permissions.locationWhenInUse || _permissions.locationAlways) &&
         _settings.isMonitoringActive &&
         enabledLocations.isNotEmpty) {
       await _restartLocationStreamIfPermitted();
     }
 
+    await refreshNativeStatus();
     try {
       await _syncWidget();
     } catch (_) {}
     notifyListeners();
   }
 
-  List<String> get diagLogs => _storage?.loadDiagLogs() ?? const [];
+  Future<void> refreshNativeStatus() async {
+    if (!NativeMonitorService.isSupported) return;
+    _nativeStatus = await NativeMonitorService.getStatus();
+    notifyListeners();
+  }
+
+  List<String> get diagLogs {
+    final flutterLogs = _storage?.loadDiagLogs() ?? const [];
+    final nativeLogs = _nativeStatus.logs;
+    if (nativeLogs.isEmpty) return flutterLogs;
+    final merged = [...nativeLogs, ...flutterLogs];
+    merged.sort((a, b) => b.compareTo(a));
+    return merged.length > 40 ? merged.sublist(0, 40) : merged;
+  }
 
   Future<void> clearDiagLogs() async {
     await _storage?.clearDiagLogs();
+    await NativeMonitorService.clearLogs();
+    _nativeStatus = const NativeMonitorStatus();
     notifyListeners();
   }
 
   Future<void> refreshRegisteredGeofenceCount() async {
     final ids = await BackgroundGeofenceService.getRegisteredGeofenceIds();
     _registeredGeofenceCount = ids.length;
-    notifyListeners();
+    await refreshNativeStatus();
   }
 
   Future<String?> forceResyncGeofences() async {
     await _syncNativeGeofences();
     await _restartLocationStreamIfPermitted();
+    await refreshNativeStatus();
     notifyListeners();
     return _lastSyncMessage;
   }
@@ -425,82 +555,35 @@ class AppController extends ChangeNotifier {
   Future<void> _stopLocationStream() async {
     final sub = _positionSub;
     _positionSub = null;
-    _streamUsesForegroundService = false;
     await sub?.cancel();
   }
 
   Future<void> _restartLocationStreamIfPermitted() async {
     await _stopLocationStream();
-    if (!_permissions.locationWhenInUse && !_permissions.locationAlways) return;
-    if (!_settings.isMonitoringActive || enabledLocations.isEmpty) return;
+    final hasLocPerm =
+        _permissions.locationWhenInUse || _permissions.locationAlways;
+    final active =
+        hasLocPerm &&
+        _settings.isMonitoringActive &&
+        enabledLocations.isNotEmpty;
 
-    final isAndroid = !kIsWeb && Platform.isAndroid;
-    final useFgs = isAndroid && _settings.highAccuracyBackgroundMode;
-    final isEn = _settings.isEnglish;
-    final count = enabledLocations.length;
-
-    LocationSettings locationSettings;
-    if (useFgs) {
-      locationSettings = AndroidSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 20,
-        intervalDuration: const Duration(seconds: 25),
-        foregroundNotificationConfig: ForegroundNotificationConfig(
-          notificationTitle: isEn
-              ? 'Basmati is monitoring work'
-              : 'بصمتي تراقب موقع العمل',
-          notificationText: isEn
-              ? 'Active detection for $count work site(s)'
-              : 'رصد فوري للوصول والمغادرة ($count موقع)',
-          notificationChannelName: isEn
-              ? 'Basmati Background Monitor'
-              : 'مراقبة بصمتي بالخلفية',
-          enableWakeLock: true,
-          enableWifiLock: true,
-          setOngoing: true,
-        ),
-      );
-    } else if (isAndroid) {
-      locationSettings = AndroidSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 15,
-        intervalDuration: const Duration(seconds: 20),
-      );
-    } else {
-      locationSettings = const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 15,
-      );
+    if (NativeMonitorService.isSupported) {
+      if (active && _settings.highAccuracyBackgroundMode) {
+        await NativeMonitorService.start();
+        _nativeStatus = await NativeMonitorService.getStatus();
+      } else {
+        await NativeMonitorService.stop();
+        _nativeStatus = await NativeMonitorService.getStatus();
+      }
     }
 
+    if (!active) return;
+
+    // بث خفيف للواجهة فقط أثناء فتح التطبيق (لا يحتاج foregroundNotificationConfig
+    // لأن الخدمة الأصلية BasmatiMonitorService تتولى المراقبة الكاملة في الخلفية).
     try {
-      _positionSub = Geolocator.getPositionStream(
-        locationSettings: locationSettings,
-      ).listen(
-        (pos) async {
-          _currentPosition = pos;
-          _lastPositionAt = DateTime.now();
-          await _evaluateLivePosition(pos);
-          notifyListeners();
-        },
-        onError: (Object e) {
-          debugPrint('positionStream error: $e');
-          _storage?.addDiagLog('خطأ خدمة الموقع الحية: $e');
-        },
-      );
-      _streamUsesForegroundService = useFgs;
-      if (useFgs) {
-        await _storage?.addDiagLog(
-          'تم تشغيل خدمة المراقبة النشطة بالخلفية ($count موقع)',
-        );
-      }
-    } catch (e) {
-      debugPrint('restartLocationStream error: $e');
-      await _storage?.addDiagLog('تعذّر تشغيل خدمة الخلفية النشطة: $e');
-      if (useFgs) {
-        // احتياطي: بث عادي إذا رفض النظام بدء الخدمة الأمامية مؤقتاً.
-        try {
-          _positionSub = Geolocator.getPositionStream(
+      _positionSub =
+          Geolocator.getPositionStream(
             locationSettings: const LocationSettings(
               accuracy: LocationAccuracy.high,
               distanceFilter: 15,
@@ -512,13 +595,13 @@ class AppController extends ChangeNotifier {
               await _evaluateLivePosition(pos);
               notifyListeners();
             },
-            onError: (Object err) {
-              debugPrint('fallback positionStream error: $err');
+            onError: (Object e) {
+              debugPrint('positionStream error: $e');
+              _storage?.addDiagLog('خطأ بث الموقع بالواجهة: $e');
             },
           );
-          _streamUsesForegroundService = false;
-        } catch (_) {}
-      }
+    } catch (e) {
+      debugPrint('restartLocationStream error: $e');
     }
   }
 
@@ -653,6 +736,9 @@ class AppController extends ChangeNotifier {
     final langChanged = newSettings.languageCode != _settings.languageCode;
     _settings = newSettings;
     await _storage?.saveSettings(_settings);
+    try {
+      await NotificationService.schedulePreShiftReminders(settings: _settings);
+    } catch (_) {}
     if (monitoringChanged) {
       await _syncNativeGeofences();
     }
@@ -751,6 +837,7 @@ class AppController extends ChangeNotifier {
   Future<void> confirmPendingReminder() async {
     final pending = _pendingReminder;
     await NotificationService.cancelAllReminders();
+    await NativeMonitorService.cancelNativeAlarms();
     if (pending != null) {
       final now = DateTime.now();
       final idx = _records.indexWhere((r) => r.id == pending.recordId);
@@ -772,6 +859,7 @@ class AppController extends ChangeNotifier {
   Future<void> dismissPendingReminder() async {
     final pending = _pendingReminder;
     await NotificationService.cancelAllReminders();
+    await NativeMonitorService.cancelNativeAlarms();
     if (pending != null) {
       final idx = _records.indexWhere((r) => r.id == pending.recordId);
       if (idx >= 0) {
@@ -815,6 +903,7 @@ class AppController extends ChangeNotifier {
 
     if (_pendingReminder?.recordId == recordId) {
       await NotificationService.cancelAllReminders();
+      await NativeMonitorService.cancelNativeAlarms();
       _pendingReminder = null;
       await _storage?.savePendingReminder(null);
     }
@@ -843,7 +932,8 @@ class AppController extends ChangeNotifier {
     final record = AttendanceRecord(
       id: _uuid.v4(),
       locationId: loc?.id ?? 'manual',
-      locationName: loc?.name ?? (_settings.isEnglish ? 'Manual' : 'تسجيل يدوي'),
+      locationName:
+          loc?.name ?? (_settings.isEnglish ? 'Manual' : 'تسجيل يدوي'),
       eventType: eventType,
       triggeredAt: now,
       confirmedAt: now,
@@ -864,6 +954,7 @@ class AppController extends ChangeNotifier {
     await _storage?.saveRecords(_records);
     if (_pendingReminder?.recordId == recordId) {
       await NotificationService.cancelAllReminders();
+      await NativeMonitorService.cancelNativeAlarms();
       _pendingReminder = null;
       await _storage?.savePendingReminder(null);
     }
@@ -892,7 +983,9 @@ class AppController extends ChangeNotifier {
         ? (confirmedAt ?? triggeredAt)
         : null;
 
-    final loc = _locations.where((l) => l.id == existing.locationId).firstOrNull;
+    final loc = _locations
+        .where((l) => l.id == existing.locationId)
+        .firstOrNull;
     final schedule = loc != null
         ? loc.effectiveSchedule(_settings.globalSchedule)
         : _settings.globalSchedule;
@@ -953,6 +1046,9 @@ class AppController extends ChangeNotifier {
     await _storage?.saveLocations(_locations);
     await _storage?.saveRecords(_records);
     await _storage?.saveSettings(_settings);
+    try {
+      await NotificationService.schedulePreShiftReminders(settings: _settings);
+    } catch (_) {}
     await _storage?.savePendingReminder(null);
     await _syncNativeGeofences();
     await _syncWidget();
@@ -986,7 +1082,8 @@ class AppController extends ChangeNotifier {
     DateTime? lastExit,
     Duration? workedDuration,
     int countToday,
-  }) getTodaySummary() {
+  })
+  getTodaySummary() {
     final now = DateTime.now();
     final today = _records
         .where((r) => isSameDay(r.triggeredAt, now) && !r.isSimulated)
@@ -1004,8 +1101,9 @@ class AppController extends ChangeNotifier {
 
     Duration? worked;
     if (firstEnter != null) {
-      final endRef =
-          (lastExit != null && lastExit.isAfter(firstEnter)) ? lastExit : now;
+      final endRef = (lastExit != null && lastExit.isAfter(firstEnter))
+          ? lastExit
+          : now;
       worked = endRef.difference(firstEnter);
     }
 

@@ -8,6 +8,7 @@ import '../models/models.dart';
 import '../services/app_controller.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import 'ai_assistant_screen.dart';
 import 'location_editor_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -51,6 +52,117 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _showShiftSwapDialog(
+    BuildContext context,
+    AppController controller,
+  ) async {
+    final isEn = AppStrings.of(context).isEn;
+    final schedule = controller.settings.globalSchedule;
+    final shifts = schedule.getShifts();
+    DateTime pickedDate = DateTime.now();
+    int selectedShift = 0;
+    final colleagueCtrl = TextEditingController();
+
+    final confirmed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            4,
+            20,
+            MediaQuery.of(ctx).viewInsets.bottom + 24,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                isEn ? 'Swap Shift with Colleague' : 'تبديل وردية مع زميل',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final d = await showDatePicker(
+                    context: ctx,
+                    initialDate: pickedDate,
+                    firstDate: DateTime.now().subtract(
+                      const Duration(days: 30),
+                    ),
+                    lastDate: DateTime.now().add(const Duration(days: 365)),
+                  );
+                  if (d != null) setModal(() => pickedDate = d);
+                },
+                icon: const Icon(Icons.calendar_today_rounded, size: 18),
+                label: Text(formatDate(pickedDate, isEn: isEn)),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final sh in shifts)
+                    ChoiceChip(
+                      label: Text(
+                        '${sh.shortName(isEn: isEn)} (${sh.timeRange(isEn: isEn)})',
+                      ),
+                      selected: selectedShift == sh.index,
+                      onSelected: (_) =>
+                          setModal(() => selectedShift = sh.index),
+                    ),
+                  ChoiceChip(
+                    label: Text(isEn ? 'Day Off' : 'إجازة'),
+                    selected: selectedShift == -1,
+                    onSelected: (_) => setModal(() => selectedShift = -1),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: colleagueCtrl,
+                decoration: InputDecoration(
+                  labelText: isEn
+                      ? 'Colleague Name (optional)'
+                      : 'اسم الزميل (اختياري)',
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx, true),
+                icon: const Icon(Icons.swap_horiz_rounded),
+                label: Text(isEn ? 'Save Swap' : 'حفظ التبديل'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (confirmed == true) {
+      await controller.swapShiftForDate(
+        date: pickedDate,
+        newShiftIndex: selectedShift,
+        swappedWith: colleagueCtrl.text,
+      );
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              isEn ? 'Shift swap saved to calendar ✓' : 'تم حفظ تبديل الوردية بالتقويم ✓',
+            ),
+          ),
+        );
+      }
+    }
+    colleagueCtrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<AppController>();
@@ -79,6 +191,16 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: isEn ? 'Smart AI Assistant' : 'مساعد بصمتي الذكي',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const AiAssistantScreen()),
+            ),
+            icon: const Icon(
+              Icons.auto_awesome_rounded,
+              color: AppColors.primary,
+            ),
+          ),
           IconButton(
             tooltip: s.refreshGpsTooltip,
             onPressed: _refreshingGps ? null : _refreshGps,
@@ -168,6 +290,19 @@ class _HomeScreenState extends State<HomeScreen> {
                 }
               },
             ),
+            if (schedule.shiftSystem != ShiftSystem.fixed) ...[
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: () => _showShiftSwapDialog(context, controller),
+                  icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+                  label: Text(
+                    isEn ? 'Swap a Shift with Colleague' : 'تبديل وردية مع زميل',
+                  ),
+                ),
+              ),
+            ],
             if (!controller.permissions.allCriticalGranted ||
                 !controller.permissions.batteryOptimizationIgnored ||
                 !controller.permissions.exactAlarm) ...[

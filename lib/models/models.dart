@@ -47,11 +47,17 @@ class ShiftAssignment {
   /// `-1` = إجازة (Day Off)، أو `0..2` لنظام 3 ورديات / `0..1` لنظام ورديتين / `0` للدوام الثابت.
   final int shiftIndex;
 
+  /// هل تم تبديل هذه الوردية مع زميل؟
+  final bool isSwapped;
+  final String? swappedWith;
+
   const ShiftAssignment({
     required this.id,
     required this.startDate,
     required this.endDate,
     required this.shiftIndex,
+    this.isSwapped = false,
+    this.swappedWith,
   });
 
   bool get isDayOff => shiftIndex < 0;
@@ -73,6 +79,8 @@ class ShiftAssignment {
     'startDate': formatIsoDateKey(normalizedStart),
     'endDate': formatIsoDateKey(normalizedEnd),
     'shiftIndex': shiftIndex,
+    'isSwapped': isSwapped,
+    'swappedWith': swappedWith,
   };
 
   factory ShiftAssignment.fromMap(Map<String, dynamic> map) {
@@ -84,6 +92,8 @@ class ShiftAssignment {
       startDate: DateTime(s.year, s.month, s.day),
       endDate: DateTime(e.year, e.month, e.day),
       shiftIndex: (map['shiftIndex'] as num?)?.toInt() ?? 0,
+      isSwapped: map['isSwapped'] as bool? ?? false,
+      swappedWith: map['swappedWith'] as String?,
     );
   }
 }
@@ -1011,6 +1021,20 @@ class AppSettings {
   /// لضمان كشف الوصول/المغادرة فوراً حتى مع إغلاق الشاشة على هواتف سامسونج.
   final bool highAccuracyBackgroundMode;
 
+  // --- مميزات v1.3.0 ---
+  final bool skipEgyptianHolidays;
+  final bool smartBatterySaver;
+  final bool safetyCheckEnabled;
+  final int safetyCheckMinutes;
+  final String alarmToneMode; // 'alarm' | 'ringtone' | 'notification'
+  final int annualLeaveTotal;
+  final int casualLeaveTotal;
+  final int annualLeaveUsed;
+  final int casualLeaveUsed;
+  final int sickLeaveUsed;
+  final bool preShiftReminderEnabled;
+  final int preShiftReminderMinutes;
+
   const AppSettings({
     required this.globalSchedule,
     this.isMonitoringActive = true,
@@ -1025,6 +1049,18 @@ class AppSettings {
     this.appLockPin,
     this.useBiometrics = true,
     this.highAccuracyBackgroundMode = true,
+    this.skipEgyptianHolidays = true,
+    this.smartBatterySaver = true,
+    this.safetyCheckEnabled = true,
+    this.safetyCheckMinutes = 20,
+    this.alarmToneMode = 'alarm',
+    this.annualLeaveTotal = 21,
+    this.casualLeaveTotal = 6,
+    this.annualLeaveUsed = 0,
+    this.casualLeaveUsed = 0,
+    this.sickLeaveUsed = 0,
+    this.preShiftReminderEnabled = true,
+    this.preShiftReminderMinutes = 10,
   });
 
   factory AppSettings.defaults() =>
@@ -1047,6 +1083,18 @@ class AppSettings {
     bool clearAppLockPin = false,
     bool? useBiometrics,
     bool? highAccuracyBackgroundMode,
+    bool? skipEgyptianHolidays,
+    bool? smartBatterySaver,
+    bool? safetyCheckEnabled,
+    int? safetyCheckMinutes,
+    String? alarmToneMode,
+    int? annualLeaveTotal,
+    int? casualLeaveTotal,
+    int? annualLeaveUsed,
+    int? casualLeaveUsed,
+    int? sickLeaveUsed,
+    bool? preShiftReminderEnabled,
+    int? preShiftReminderMinutes,
   }) {
     return AppSettings(
       globalSchedule: globalSchedule ?? this.globalSchedule,
@@ -1063,6 +1111,20 @@ class AppSettings {
       useBiometrics: useBiometrics ?? this.useBiometrics,
       highAccuracyBackgroundMode:
           highAccuracyBackgroundMode ?? this.highAccuracyBackgroundMode,
+      skipEgyptianHolidays: skipEgyptianHolidays ?? this.skipEgyptianHolidays,
+      smartBatterySaver: smartBatterySaver ?? this.smartBatterySaver,
+      safetyCheckEnabled: safetyCheckEnabled ?? this.safetyCheckEnabled,
+      safetyCheckMinutes: safetyCheckMinutes ?? this.safetyCheckMinutes,
+      alarmToneMode: alarmToneMode ?? this.alarmToneMode,
+      annualLeaveTotal: annualLeaveTotal ?? this.annualLeaveTotal,
+      casualLeaveTotal: casualLeaveTotal ?? this.casualLeaveTotal,
+      annualLeaveUsed: annualLeaveUsed ?? this.annualLeaveUsed,
+      casualLeaveUsed: casualLeaveUsed ?? this.casualLeaveUsed,
+      sickLeaveUsed: sickLeaveUsed ?? this.sickLeaveUsed,
+      preShiftReminderEnabled:
+          preShiftReminderEnabled ?? this.preShiftReminderEnabled,
+      preShiftReminderMinutes:
+          preShiftReminderMinutes ?? this.preShiftReminderMinutes,
     );
   }
 
@@ -1080,6 +1142,18 @@ class AppSettings {
     'appLockPin': appLockPin,
     'useBiometrics': useBiometrics,
     'highAccuracyBackgroundMode': highAccuracyBackgroundMode,
+    'skipEgyptianHolidays': skipEgyptianHolidays,
+    'smartBatterySaver': smartBatterySaver,
+    'safetyCheckEnabled': safetyCheckEnabled,
+    'safetyCheckMinutes': safetyCheckMinutes,
+    'alarmToneMode': alarmToneMode,
+    'annualLeaveTotal': annualLeaveTotal,
+    'casualLeaveTotal': casualLeaveTotal,
+    'annualLeaveUsed': annualLeaveUsed,
+    'casualLeaveUsed': casualLeaveUsed,
+    'sickLeaveUsed': sickLeaveUsed,
+    'preShiftReminderEnabled': preShiftReminderEnabled,
+    'preShiftReminderMinutes': preShiftReminderMinutes,
   };
 
   factory AppSettings.fromMap(Map<String, dynamic> map) {
@@ -1101,6 +1175,20 @@ class AppSettings {
       useBiometrics: map['useBiometrics'] as bool? ?? true,
       highAccuracyBackgroundMode:
           map['highAccuracyBackgroundMode'] as bool? ?? true,
+      skipEgyptianHolidays: map['skipEgyptianHolidays'] as bool? ?? true,
+      smartBatterySaver: map['smartBatterySaver'] as bool? ?? true,
+      safetyCheckEnabled: map['safetyCheckEnabled'] as bool? ?? true,
+      safetyCheckMinutes: (map['safetyCheckMinutes'] as num?)?.toInt() ?? 20,
+      alarmToneMode: map['alarmToneMode'] as String? ?? 'alarm',
+      annualLeaveTotal: (map['annualLeaveTotal'] as num?)?.toInt() ?? 21,
+      casualLeaveTotal: (map['casualLeaveTotal'] as num?)?.toInt() ?? 6,
+      annualLeaveUsed: (map['annualLeaveUsed'] as num?)?.toInt() ?? 0,
+      casualLeaveUsed: (map['casualLeaveUsed'] as num?)?.toInt() ?? 0,
+      sickLeaveUsed: (map['sickLeaveUsed'] as num?)?.toInt() ?? 0,
+      preShiftReminderEnabled:
+          map['preShiftReminderEnabled'] as bool? ?? true,
+      preShiftReminderMinutes:
+          (map['preShiftReminderMinutes'] as num?)?.toInt() ?? 10,
     );
   }
 }
