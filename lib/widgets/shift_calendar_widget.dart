@@ -104,6 +104,42 @@ class ShiftCalendarWidget extends StatefulWidget {
     return result;
   }
 
+  /// يرتّب المدد للعرض بحيث تظهر:
+  /// 1) الوردية الحالية (الشغالة اليوم) أولاً
+  /// 2) ثم الورديات القادمة بالترتيب الزمني (الأقرب فالأبعد)
+  /// 3) ثم الورديات المنتهية في الآخر (الأحدث انتهاءً أولاً)
+  static List<ShiftAssignment> sortAssignmentsForDisplay(
+    List<ShiftAssignment> assignments, {
+    DateTime? now,
+  }) {
+    final ref = now ?? DateTime.now();
+    final today = DateTime(ref.year, ref.month, ref.day);
+
+    int bucketOf(ShiftAssignment a) {
+      final start = a.normalizedStart;
+      final end = a.normalizedEnd;
+      if (!today.isBefore(start) && !today.isAfter(end)) return 0; // حالية
+      if (start.isAfter(today)) return 1; // قادمة
+      return 2; // منتهية
+    }
+
+    final sorted = [...assignments];
+    sorted.sort((a, b) {
+      final ba = bucketOf(a);
+      final bb = bucketOf(b);
+      if (ba != bb) return ba.compareTo(bb);
+      if (ba == 2) {
+        final endCmp = b.normalizedEnd.compareTo(a.normalizedEnd);
+        if (endCmp != 0) return endCmp;
+        return b.normalizedStart.compareTo(a.normalizedStart);
+      }
+      final startCmp = a.normalizedStart.compareTo(b.normalizedStart);
+      if (startCmp != 0) return startCmp;
+      return a.normalizedEnd.compareTo(b.normalizedEnd);
+    });
+    return sorted;
+  }
+
   @override
   State<ShiftCalendarWidget> createState() => _ShiftCalendarWidgetState();
 }
@@ -849,7 +885,7 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
             ),
           ],
 
-          // قائمة المدد المحفوظة
+          // قائمة المدد المحفوظة (الوردية الحالية أولاً ← ثم القادمة ← ثم المنتهية)
           if (assignments.isNotEmpty) ...[
             const SizedBox(height: 10),
             Text(
@@ -859,50 +895,104 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 6),
-            ...assignments.reversed.map((a) {
-              final c = _colorForShiftIndex(a.shiftIndex);
-              return Container(
-                margin: const EdgeInsets.only(bottom: 6),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: c.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        color: c,
-                        shape: BoxShape.circle,
-                      ),
+            ...() {
+              final now = DateTime.now();
+              final today = DateTime(now.year, now.month, now.day);
+              return ShiftCalendarWidget.sortAssignmentsForDisplay(
+                assignments,
+                now: today,
+              ).map((a) {
+                final c = _colorForShiftIndex(a.shiftIndex);
+                final isActive =
+                    !today.isBefore(a.normalizedStart) &&
+                    !today.isAfter(a.normalizedEnd);
+                final isPast = a.normalizedEnd.isBefore(today);
+
+                return Opacity(
+                  opacity: isPast ? 0.6 : 1.0,
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '${_labelForShiftIndex(a.shiftIndex, s)} • '
-                        '${formatIsoDateKey(a.normalizedStart)}'
-                        '${a.dayCount > 1 ? ' → ${formatIsoDateKey(a.normalizedEnd)}' : ''} '
-                        '(${a.dayCount} ${isEn ? 'd' : 'يوم'})',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                    decoration: BoxDecoration(
+                      color: c.withValues(alpha: isActive ? 0.2 : 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                      border: isActive
+                          ? Border.all(
+                              color: c.withValues(alpha: 0.75),
+                              width: 1.2,
+                            )
+                          : null,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: c,
+                            shape: BoxShape.circle,
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '${_labelForShiftIndex(a.shiftIndex, s)} • '
+                            '${formatIsoDateKey(a.normalizedStart)}'
+                            '${a.dayCount > 1 ? ' → ${formatIsoDateKey(a.normalizedEnd)}' : ''} '
+                            '(${a.dayCount} ${isEn ? 'd' : 'يوم'})',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: isActive
+                                  ? FontWeight.w800
+                                  : FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (isActive || isPast) ...[
+                          const SizedBox(width: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isActive
+                                  ? c.withValues(alpha: 0.22)
+                                  : Theme.of(
+                                      context,
+                                    ).colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              isActive
+                                  ? (isEn ? 'Now' : 'حالية')
+                                  : (isEn ? 'Past' : 'منتهية'),
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: isActive
+                                    ? c
+                                    : Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.close_rounded, size: 17),
+                          onPressed: () => _deleteAssignment(a.id),
+                        ),
+                      ],
                     ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.close_rounded, size: 17),
-                      onPressed: () => _deleteAssignment(a.id),
-                    ),
-                  ],
-                ),
-              );
-            }),
+                  ),
+                );
+              });
+            }(),
           ],
         ],
       ),

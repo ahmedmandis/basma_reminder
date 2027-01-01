@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:padding="12dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -14,8 +14,8 @@
         android:orientation="horizontal">
 
         <ImageView
-            android:layout_width="22dp"
-            android:layout_height="22dp"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
             android:contentDescription="Basmati"
             android:src="@mipmap/ic_launcher" />
 
@@ -27,7 +27,7 @@
             android:layout_weight="1"
             android:text="بصمتي"
             android:textColor="#FFFFFF"
-            android:textSize="15sp"
+            android:textSize="14.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -38,7 +38,7 @@
             android:maxLines="1"
             android:text="بانتظار البصمة"
             android:textColor="#CCF2F1"
-            android:textSize="11.5sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -46,17 +46,71 @@
         android:id="@+id/widget_shift"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:ellipsize="end"
         android:maxLines="1"
         android:text="الوردية الحالية"
         android:textColor="#E6FFFFFF"
-        android:textSize="12sp" />
+        android:textSize="11.5sp" />
+
+    <LinearLayout
+        android:id="@+id/widget_info_box"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/widget_info_bg"
+        android:orientation="vertical"
+        android:paddingStart="9dp"
+        android:paddingTop="5dp"
+        android:paddingEnd="9dp"
+        android:paddingBottom="5dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/widget_days_info"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="اليوم 1 من 10"
+                android:textColor="#FFFFFF"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_time_left"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="—"
+                android:textColor="#CCF2F1"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/widget_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="4dp"
+            android:layout_marginTop="4dp"
+            android:max="100"
+            android:progress="0"
+            android:progressDrawable="@drawable/widget_progress" />
+    </LinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="8dp"
         android:layout_weight="1"
         android:gravity="bottom"
         android:orientation="horizontal">
@@ -64,27 +118,27 @@
         <TextView
             android:id="@+id/widget_btn_confirm"
             android:layout_width="0dp"
-            android:layout_height="38dp"
+            android:layout_height="35dp"
             android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:background="@drawable/widget_btn_primary"
             android:gravity="center"
             android:text="تمت البصمة ✓"
             android:textColor="#FFFFFF"
-            android:textSize="12.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_btn_dayoff"
             android:layout_width="0dp"
-            android:layout_height="38dp"
+            android:layout_height="35dp"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
             android:background="@drawable/widget_btn_secondary"
             android:gravity="center"
             android:text="إجازة اليوم"
             android:textColor="#FFFFFF"
-            android:textSize="12.5sp"
+            android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

@@ -7,6 +7,7 @@ import 'package:basma_reminder/services/export_service.dart';
 import 'package:basma_reminder/services/geofence_engine.dart';
 import 'package:basma_reminder/services/notification_service.dart';
 import 'package:basma_reminder/services/storage_service.dart';
+import 'package:basma_reminder/services/widget_service.dart';
 import 'package:basma_reminder/services/wifi_service.dart';
 import 'package:basma_reminder/widgets/shift_calendar_widget.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -767,6 +768,120 @@ void main() {
         ),
         isTrue,
       );
+    });
+
+    test('sorts saved shift ranges: active first, upcoming next, past last', () {
+      final list = [
+        ShiftAssignment(
+          id: 'past-old',
+          startDate: DateTime(2026, 12, 12),
+          endDate: DateTime(2026, 12, 21),
+          shiftIndex: 1,
+        ),
+        ShiftAssignment(
+          id: 'future-2',
+          startDate: DateTime(2027, 2, 2),
+          endDate: DateTime(2027, 2, 11),
+          shiftIndex: 0,
+        ),
+        ShiftAssignment(
+          id: 'past-recent',
+          startDate: DateTime(2026, 12, 22),
+          endDate: DateTime(2027, 1, 1),
+          shiftIndex: 2,
+        ),
+        ShiftAssignment(
+          id: 'active',
+          startDate: DateTime(2027, 1, 2),
+          endDate: DateTime(2027, 1, 11),
+          shiftIndex: 0,
+        ),
+        ShiftAssignment(
+          id: 'future-1',
+          startDate: DateTime(2027, 1, 12),
+          endDate: DateTime(2027, 1, 21),
+          shiftIndex: 2,
+        ),
+      ];
+
+      // اليوم 5 يناير 2027 -> active أولاً، ثم future-1، ثم future-2، ثم past-recent، ثم past-old
+      final sortedMid = ShiftCalendarWidget.sortAssignmentsForDisplay(
+        list,
+        now: DateTime(2027, 1, 5),
+      );
+      expect(
+        sortedMid.map((e) => e.id).toList(),
+        ['active', 'future-1', 'future-2', 'past-recent', 'past-old'],
+      );
+
+      // اليوم 1 يناير 2027 -> past-recent تكون حالية (تظهر أولاً) ثم active ثم future-1 ثم future-2 ثم past-old
+      final sortedJan1 = ShiftCalendarWidget.sortAssignmentsForDisplay(
+        list,
+        now: DateTime(2027, 1, 1),
+      );
+      expect(
+        sortedJan1.map((e) => e.id).toList(),
+        ['past-recent', 'active', 'future-1', 'future-2', 'past-old'],
+      );
+    });
+
+    test('computes home widget day number, days remaining, and shift countdown', () {
+      final schedule = WorkSchedule.egyptDefault().copyWith(
+        shiftSystem: ShiftSystem.threeShifts8h,
+        firstShiftStartHour: 8,
+        firstShiftStartMinute: 0,
+        calendarAssignments: [
+          ShiftAssignment(
+            id: 'r1',
+            startDate: DateTime(2027, 1, 2),
+            endDate: DateTime(2027, 1, 11),
+            shiftIndex: 0, // صباحية 08:00 - 16:00
+          ),
+          ShiftAssignment(
+            id: 'r2',
+            startDate: DateTime(2027, 1, 12),
+            endDate: DateTime(2027, 1, 21),
+            shiftIndex: 2, // ليلية 00:00 - 08:00
+          ),
+        ],
+      );
+
+      // اليوم 4 يناير الساعة 11:35 -> اليوم 3/10 • باقي 7 أيام | يخلص بعد 4 س 25 د
+      final mid = WidgetService.computeShiftProgress(
+        schedule: schedule,
+        isEn: false,
+        nowOverride: DateTime(2027, 1, 4, 11, 35),
+      );
+      expect(mid.daysInfo, 'اليوم 3/10 • باقي 7 أيام');
+      expect(mid.timeLeft, 'يخلص بعد 4 س 25 د');
+      expect(mid.progressPercent, 30);
+
+      // اليوم 11 يناير الساعة 16:30 -> آخر يوم | انتهى الشفت
+      final last = WidgetService.computeShiftProgress(
+        schedule: schedule,
+        isEn: false,
+        nowOverride: DateTime(2027, 1, 11, 16, 30),
+      );
+      expect(last.daysInfo, 'اليوم 10/10 • آخر يوم');
+      expect(last.timeLeft, 'انتهى الشفت');
+      expect(last.progressPercent, 100);
+
+      // اليوم 1 يناير (قبل بداية الجدول) -> الوردية القادمة غداً
+      final before = WidgetService.computeShiftProgress(
+        schedule: schedule,
+        isEn: false,
+        nowOverride: DateTime(2027, 1, 1, 10, 0),
+      );
+      expect(before.daysInfo, 'الوردية القادمة غداً');
+
+      // اليوم 12 يناير الساعة 02:15 (وردية ليلية 00:00 - 08:00) -> يخلص بعد 5 س 45 د
+      final night = WidgetService.computeShiftProgress(
+        schedule: schedule,
+        isEn: true,
+        nowOverride: DateTime(2027, 1, 12, 2, 15),
+      );
+      expect(night.daysInfo, 'Day 1/10 • 9d left');
+      expect(night.timeLeft, '5h 45m left');
     });
   });
 }
