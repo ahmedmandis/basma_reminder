@@ -59,10 +59,12 @@ class ShiftCalendarWidget extends StatefulWidget {
     required int monthsCount,
     required int startingShiftIndex,
     required int shiftCount,
+    bool reverseOrder = false,
   }) {
     if (monthsCount <= 0 || shiftCount <= 0) return const [];
     final result = <ShiftAssignment>[];
     var curShift = ((startingShiftIndex % shiftCount) + shiftCount) % shiftCount;
+    final step = reverseOrder ? (shiftCount - 1) : 1;
 
     for (var m = 0; m < monthsCount; m++) {
       final base = DateTime(year, month + m, 1);
@@ -76,7 +78,7 @@ class ShiftCalendarWidget extends StatefulWidget {
           shiftIndex: curShift,
         ),
       );
-      curShift = (curShift + 1) % shiftCount;
+      curShift = (curShift + step) % shiftCount;
 
       result.add(
         ShiftAssignment(
@@ -86,7 +88,7 @@ class ShiftCalendarWidget extends StatefulWidget {
           shiftIndex: curShift,
         ),
       );
-      curShift = (curShift + 1) % shiftCount;
+      curShift = (curShift + step) % shiftCount;
 
       result.add(
         ShiftAssignment(
@@ -96,7 +98,7 @@ class ShiftCalendarWidget extends StatefulWidget {
           shiftIndex: curShift,
         ),
       );
-      curShift = (curShift + 1) % shiftCount;
+      curShift = (curShift + step) % shiftCount;
     }
 
     return result;
@@ -213,6 +215,7 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
     int presetIndex = 0; // 0 = 10-day monthly cycle (2-11 / 12-21 / 22-1)
     int startShiftFor10Day = 0;
     int monthsFor10Day = 3;
+    bool reverseOrder = false;
 
     final presets = isTwo
         ? <({String label, List<int> pattern, bool isMonth10})>[
@@ -433,9 +436,74 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
                         ),
                       ],
                     ),
+                  if (!isTwo && shiftCount == 3) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      isEn ? 'Rotation order:' : 'ترتيب دوران الورديات:',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    SegmentedButton<bool>(
+                      segments: [
+                        ButtonSegment(
+                          value: false,
+                          label: Text(
+                            isEn ? 'M → E → N' : 'ص ← م ← ل',
+                          ),
+                        ),
+                        ButtonSegment(
+                          value: true,
+                          label: Text(
+                            isEn ? 'M → N → E' : 'ص ← ل ← م (عكسي)',
+                          ),
+                        ),
+                      ],
+                      selected: {reverseOrder},
+                      onSelectionChanged: (sel) =>
+                          setModalState(() => reverseOrder = sel.first),
+                    ),
+                    if (isMonth10Selected) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        () {
+                          final step = reverseOrder ? (shiftCount - 1) : 1;
+                          final s0 = s.shiftShortName(
+                            isTwoShift: false,
+                            index: startShiftFor10Day,
+                          );
+                          final s1 = s.shiftShortName(
+                            isTwoShift: false,
+                            index: (startShiftFor10Day + step) % shiftCount,
+                          );
+                          final s2 = s.shiftShortName(
+                            isTwoShift: false,
+                            index: (startShiftFor10Day + step * 2) % shiftCount,
+                          );
+                          return isEn
+                              ? 'Order: $s0 → $s1 → $s2'
+                              : 'الترتيب: $s0 ← $s1 ← $s2';
+                        }(),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ],
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     onPressed: () {
+                      final rawPattern = presets[presetIndex].pattern;
+                      final effectivePattern =
+                          (!isTwo && shiftCount == 3 && reverseOrder)
+                          ? rawPattern
+                                .map((v) => v == 1 ? 2 : (v == 2 ? 1 : v))
+                                .toList()
+                          : rawPattern;
                       final generated = isMonth10Selected
                           ? ShiftCalendarWidget.buildMonthDay10Rotation(
                               year: _displayedMonth.year,
@@ -443,11 +511,12 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
                               monthsCount: monthsFor10Day,
                               startingShiftIndex: startShiftFor10Day,
                               shiftCount: shiftCount,
+                              reverseOrder: reverseOrder,
                             )
                           : ShiftCalendarWidget.buildRotationAssignments(
                               startDate: startDate,
                               totalDays: totalDays,
-                              pattern: presets[presetIndex].pattern,
+                              pattern: effectivePattern,
                             );
                       widget.onChanged(
                         widget.schedule.copyWith(

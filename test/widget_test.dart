@@ -717,6 +717,20 @@ void main() {
       expect(list[3].startDate, DateTime(2027, 2, 2));
       expect(list[3].endDate, DateTime(2027, 2, 11));
       expect(list[3].shiftIndex, 0);
+
+      // عكس الترتيب: ص (0) -> ل (2) -> م (1) -> ص (0)
+      final rev = ShiftCalendarWidget.buildMonthDay10Rotation(
+        year: 2027,
+        month: 1,
+        monthsCount: 2,
+        startingShiftIndex: 0,
+        shiftCount: 3,
+        reverseOrder: true,
+      );
+      expect(rev[0].shiftIndex, 0);
+      expect(rev[1].shiftIndex, 2);
+      expect(rev[2].shiftIndex, 1);
+      expect(rev[3].shiftIndex, 0);
     });
 
     test('evaluates periodic auto-backup due schedule (off/day/week/month)', () {
