@@ -51,8 +51,9 @@ class ShiftCalendarWidget extends StatefulWidget {
     return result;
   }
 
-  /// يولّد تناوب ورديات ثابت بأيام الشهر: **2–11** ثم **12–21** ثم **22–1 (الشهر التالي)**.
-  /// مثالي لأنظمة الموانئ والمصانع التي تبدّل كل 10 أيام مع آخر يوم في الفترة (1 و11 و21).
+  /// يولّد تناوب ورديات شهري كل 10 أيام انطلاقاً من [cycleStartDay] (من 1 إلى 10، الافتراضي 2).
+  /// مثال عند 2: **2–11** ثم **12–21** ثم **22–1 (الشهر التالي)**.
+  /// مثال عند 1: **1–10** ثم **11–20** ثم **21–آخر الشهر**.
   static List<ShiftAssignment> buildMonthDay10Rotation({
     required int year,
     required int month,
@@ -60,21 +61,22 @@ class ShiftCalendarWidget extends StatefulWidget {
     required int startingShiftIndex,
     required int shiftCount,
     bool reverseOrder = false,
+    int cycleStartDay = 2,
   }) {
     if (monthsCount <= 0 || shiftCount <= 0) return const [];
+    final safeStartDay = cycleStartDay.clamp(1, 10);
     final result = <ShiftAssignment>[];
     var curShift = ((startingShiftIndex % shiftCount) + shiftCount) % shiftCount;
     final step = reverseOrder ? (shiftCount - 1) : 1;
 
     for (var m = 0; m < monthsCount; m++) {
       final base = DateTime(year, month + m, 1);
-      final nextMonthFirst = DateTime(year, month + m + 1, 1);
 
       result.add(
         ShiftAssignment(
           id: const Uuid().v4(),
-          startDate: DateTime(base.year, base.month, 2),
-          endDate: DateTime(base.year, base.month, 11),
+          startDate: DateTime(base.year, base.month, safeStartDay),
+          endDate: DateTime(base.year, base.month, safeStartDay + 9),
           shiftIndex: curShift,
         ),
       );
@@ -83,8 +85,8 @@ class ShiftCalendarWidget extends StatefulWidget {
       result.add(
         ShiftAssignment(
           id: const Uuid().v4(),
-          startDate: DateTime(base.year, base.month, 12),
-          endDate: DateTime(base.year, base.month, 21),
+          startDate: DateTime(base.year, base.month, safeStartDay + 10),
+          endDate: DateTime(base.year, base.month, safeStartDay + 19),
           shiftIndex: curShift,
         ),
       );
@@ -93,8 +95,8 @@ class ShiftCalendarWidget extends StatefulWidget {
       result.add(
         ShiftAssignment(
           id: const Uuid().v4(),
-          startDate: DateTime(base.year, base.month, 22),
-          endDate: nextMonthFirst,
+          startDate: DateTime(base.year, base.month, safeStartDay + 20),
+          endDate: DateTime(base.year, base.month + 1, safeStartDay - 1),
           shiftIndex: curShift,
         ),
       );
@@ -251,14 +253,26 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
     int presetIndex = 0; // 0 = 10-day monthly cycle (2-11 / 12-21 / 22-1)
     int startShiftFor10Day = 0;
     int monthsFor10Day = 3;
+    int cycleStartDay = 2;
     bool reverseOrder = false;
+
+    String month10CycleLabel(int startDay) {
+      final p1End = startDay + 9;
+      final p2Start = startDay + 10;
+      final p2End = startDay + 19;
+      final p3Start = startDay + 20;
+      final p3End = startDay == 1
+          ? (isEn ? 'end' : 'آخر الشهر')
+          : '${startDay - 1}';
+      return isEn
+          ? '10-Day Cycle ($startDay–$p1End / $p2Start–$p2End / $p3Start–$p3End)'
+          : 'تناوب 10 أيام بالشهر ($startDay–$p1End / $p2Start–$p2End / $p3Start–$p3End)';
+    }
 
     final presets = isTwo
         ? <({String label, List<int> pattern, bool isMonth10})>[
             (
-              label: isEn
-                  ? '10-Day Cycle (2–11 / 12–21 / 22–1)'
-                  : 'تناوب 10 أيام بالشهر (2–11 / 12–21 / 22–1)',
+              label: month10CycleLabel(cycleStartDay),
               pattern: const [],
               isMonth10: true,
             ),
@@ -280,9 +294,7 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
           ]
         : <({String label, List<int> pattern, bool isMonth10})>[
             (
-              label: isEn
-                  ? '10-Day Cycle (2–11 / 12–21 / 22–1)'
-                  : 'تناوب 10 أيام بالشهر (2–11 / 12–21 / 22–1)',
+              label: month10CycleLabel(cycleStartDay),
               pattern: const [],
               isMonth10: true,
             ),
@@ -318,9 +330,16 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModalState) {
           final isMonth10Selected = presets[presetIndex].isMonth10;
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
-            child: SingleChildScrollView(
+          return SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                4,
+                20,
+                MediaQuery.viewInsetsOf(ctx).bottom + 20,
+              ),
+              child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -367,7 +386,9 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
                           color: selected ? AppColors.primary : Colors.grey,
                         ),
                         title: Text(
-                          presets[i].label,
+                          presets[i].isMonth10
+                              ? month10CycleLabel(cycleStartDay)
+                              : presets[i].label,
                           style: const TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w700,
@@ -379,10 +400,42 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
                   }),
                   const SizedBox(height: 6),
                   if (isMonth10Selected) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            isEn
+                                ? 'Shift cycle start day of month:'
+                                : 'يوم بداية الوردية في الشهر:',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        DropdownButton<int>(
+                          value: cycleStartDay,
+                          items: List.generate(10, (i) => i + 1)
+                              .map(
+                                (d) => DropdownMenuItem(
+                                  value: d,
+                                  child: Text(isEn ? 'Day $d' : 'يوم $d'),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setModalState(() => cycleStartDay = v);
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
                     Text(
                       isEn
-                          ? 'Shift starting on day 2 of ${_displayedMonth.month}/${_displayedMonth.year}:'
-                          : 'الوردية التي تبدأ يوم 2 من شهر ${_displayedMonth.month}/${_displayedMonth.year}:',
+                          ? 'Shift starting on day $cycleStartDay of ${_displayedMonth.month}/${_displayedMonth.year}:'
+                          : 'الوردية التي تبدأ يوم $cycleStartDay من شهر ${_displayedMonth.month}/${_displayedMonth.year}:',
                       style: const TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w700,
@@ -501,34 +554,42 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
                       onSelectionChanged: (sel) =>
                           setModalState(() => reverseOrder = sel.first),
                     ),
-                    if (isMonth10Selected) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        () {
-                          final step = reverseOrder ? (shiftCount - 1) : 1;
-                          final s0 = s.shiftShortName(
-                            isTwoShift: false,
-                            index: startShiftFor10Day,
-                          );
-                          final s1 = s.shiftShortName(
-                            isTwoShift: false,
-                            index: (startShiftFor10Day + step) % shiftCount,
-                          );
-                          final s2 = s.shiftShortName(
-                            isTwoShift: false,
-                            index: (startShiftFor10Day + step * 2) % shiftCount,
-                          );
-                          return isEn
-                              ? 'Order: $s0 → $s1 → $s2'
-                              : 'الترتيب: $s0 ← $s1 ← $s2';
-                        }(),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppColors.primary,
-                          fontWeight: FontWeight.w700,
-                        ),
+                  ],
+                  if (isMonth10Selected) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      () {
+                        final step = (!isTwo && shiftCount == 3 && reverseOrder)
+                            ? (shiftCount - 1)
+                            : 1;
+                        final s0 = s.shiftShortName(
+                          isTwoShift: isTwo,
+                          index: startShiftFor10Day,
+                        );
+                        final s1 = s.shiftShortName(
+                          isTwoShift: isTwo,
+                          index: (startShiftFor10Day + step) % shiftCount,
+                        );
+                        final s2 = s.shiftShortName(
+                          isTwoShift: isTwo,
+                          index: (startShiftFor10Day + step * 2) % shiftCount,
+                        );
+                        final p3End = cycleStartDay == 1
+                            ? (isEn ? 'end' : 'آخر الشهر')
+                            : '${cycleStartDay - 1}';
+                        final p1 = '$cycleStartDay–${cycleStartDay + 9}';
+                        final p2 = '${cycleStartDay + 10}–${cycleStartDay + 19}';
+                        final p3 = '${cycleStartDay + 20}–$p3End';
+                        return isEn
+                            ? '$p1: $s0 → $p2: $s1 → $p3: $s2'
+                            : '$p1: $s0 ← $p2: $s1 ← $p3: $s2';
+                      }(),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.primary,
+                        fontWeight: FontWeight.w700,
                       ),
-                    ],
+                    ),
                   ],
                   const SizedBox(height: 16),
                   FilledButton.icon(
@@ -548,6 +609,7 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
                               startingShiftIndex: startShiftFor10Day,
                               shiftCount: shiftCount,
                               reverseOrder: reverseOrder,
+                              cycleStartDay: cycleStartDay,
                             )
                           : ShiftCalendarWidget.buildRotationAssignments(
                               startDate: startDate,
@@ -577,6 +639,7 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
                   ),
                 ],
               ),
+            ),
             ),
           );
         },

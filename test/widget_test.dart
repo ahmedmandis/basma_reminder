@@ -732,6 +732,38 @@ void main() {
       expect(rev[1].shiftIndex, 2);
       expect(rev[2].shiftIndex, 1);
       expect(rev[3].shiftIndex, 0);
+
+      // بداية من يوم 1: 1-10 / 11-20 / 21-31 يناير ثم 1-10 فبراير
+      final day1 = ShiftCalendarWidget.buildMonthDay10Rotation(
+        year: 2027,
+        month: 1,
+        monthsCount: 2,
+        startingShiftIndex: 0,
+        shiftCount: 3,
+        cycleStartDay: 1,
+      );
+      expect(day1[0].startDate, DateTime(2027, 1, 1));
+      expect(day1[0].endDate, DateTime(2027, 1, 10));
+      expect(day1[1].startDate, DateTime(2027, 1, 11));
+      expect(day1[1].endDate, DateTime(2027, 1, 20));
+      expect(day1[2].startDate, DateTime(2027, 1, 21));
+      expect(day1[2].endDate, DateTime(2027, 1, 31));
+      expect(day1[3].startDate, DateTime(2027, 2, 1));
+
+      // بداية من يوم 5: 5-14 / 15-24 / 25-4 فبراير
+      final day5 = ShiftCalendarWidget.buildMonthDay10Rotation(
+        year: 2027,
+        month: 1,
+        monthsCount: 1,
+        startingShiftIndex: 1,
+        shiftCount: 3,
+        cycleStartDay: 5,
+      );
+      expect(day5[0].startDate, DateTime(2027, 1, 5));
+      expect(day5[0].endDate, DateTime(2027, 1, 14));
+      expect(day5[2].startDate, DateTime(2027, 1, 25));
+      expect(day5[2].endDate, DateTime(2027, 2, 4));
+      expect(day5[0].shiftIndex, 1);
     });
 
     test('evaluates periodic auto-backup due schedule (off/day/week/month)', () {
