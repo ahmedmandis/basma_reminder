@@ -51,6 +51,57 @@ class ShiftCalendarWidget extends StatefulWidget {
     return result;
   }
 
+  /// يولّد تناوب ورديات ثابت بأيام الشهر: **2–11** ثم **12–21** ثم **22–1 (الشهر التالي)**.
+  /// مثالي لأنظمة الموانئ والمصانع التي تبدّل كل 10 أيام مع آخر يوم في الفترة (1 و11 و21).
+  static List<ShiftAssignment> buildMonthDay10Rotation({
+    required int year,
+    required int month,
+    required int monthsCount,
+    required int startingShiftIndex,
+    required int shiftCount,
+  }) {
+    if (monthsCount <= 0 || shiftCount <= 0) return const [];
+    final result = <ShiftAssignment>[];
+    var curShift = ((startingShiftIndex % shiftCount) + shiftCount) % shiftCount;
+
+    for (var m = 0; m < monthsCount; m++) {
+      final base = DateTime(year, month + m, 1);
+      final nextMonthFirst = DateTime(year, month + m + 1, 1);
+
+      result.add(
+        ShiftAssignment(
+          id: const Uuid().v4(),
+          startDate: DateTime(base.year, base.month, 2),
+          endDate: DateTime(base.year, base.month, 11),
+          shiftIndex: curShift,
+        ),
+      );
+      curShift = (curShift + 1) % shiftCount;
+
+      result.add(
+        ShiftAssignment(
+          id: const Uuid().v4(),
+          startDate: DateTime(base.year, base.month, 12),
+          endDate: DateTime(base.year, base.month, 21),
+          shiftIndex: curShift,
+        ),
+      );
+      curShift = (curShift + 1) % shiftCount;
+
+      result.add(
+        ShiftAssignment(
+          id: const Uuid().v4(),
+          startDate: DateTime(base.year, base.month, 22),
+          endDate: nextMonthFirst,
+          shiftIndex: curShift,
+        ),
+      );
+      curShift = (curShift + 1) % shiftCount;
+    }
+
+    return result;
+  }
+
   @override
   State<ShiftCalendarWidget> createState() => _ShiftCalendarWidgetState();
 }
@@ -153,33 +204,55 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
   }
 
   Future<void> _showAutoRotationSheet(BuildContext context) async {
-    final isEn = AppStrings.of(context).isEn;
+    final s = AppStrings.of(context);
+    final isEn = s.isEn;
     final isTwo = widget.schedule.shiftSystem == ShiftSystem.twoShifts12h;
+    final shiftCount = widget.schedule.shiftSystem.shiftCount;
     DateTime startDate = DateTime.now();
     int totalDays = 30;
-    int presetIndex = 0;
+    int presetIndex = 0; // 0 = 10-day monthly cycle (2-11 / 12-21 / 22-1)
+    int startShiftFor10Day = 0;
+    int monthsFor10Day = 3;
 
     final presets = isTwo
-        ? <({String label, List<int> pattern})>[
+        ? <({String label, List<int> pattern, bool isMonth10})>[
+            (
+              label: isEn
+                  ? '10-Day Cycle (2–11 / 12–21 / 22–1)'
+                  : 'تناوب 10 أيام بالشهر (2–11 / 12–21 / 22–1)',
+              pattern: const [],
+              isMonth10: true,
+            ),
             (
               label: isEn ? '2 Day / 2 Night / 2 Off' : '2 نهار / 2 ليل / 2 إجازة',
               pattern: [0, 0, 1, 1, -1, -1],
+              isMonth10: false,
             ),
             (
               label: isEn ? '4 Work (Day) / 2 Off' : '4 عمل (نهار) / 2 راحة',
               pattern: [0, 0, 0, 0, -1, -1],
+              isMonth10: false,
             ),
             (
               label: isEn ? '7 Day / 7 Night' : 'أسبوع نهار / أسبوع ليل',
               pattern: [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1],
+              isMonth10: false,
             ),
           ]
-        : <({String label, List<int> pattern})>[
+        : <({String label, List<int> pattern, bool isMonth10})>[
+            (
+              label: isEn
+                  ? '10-Day Cycle (2–11 / 12–21 / 22–1)'
+                  : 'تناوب 10 أيام بالشهر (2–11 / 12–21 / 22–1)',
+              pattern: const [],
+              isMonth10: true,
+            ),
             (
               label: isEn
                   ? '2 Morn / 2 Eve / 2 Night / 2 Off'
                   : '2 صباحي / 2 مسائي / 2 ليلي / 2 إجازة',
               pattern: [0, 0, 1, 1, 2, 2, -1, -1],
+              isMonth10: false,
             ),
             (
               label: isEn
@@ -190,10 +263,12 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
                 1, 1, 1, 1, 1, 1, 1,
                 2, 2, 2, 2, 2, 2, 2,
               ],
+              isMonth10: false,
             ),
             (
               label: isEn ? '4 Morning / 2 Off' : '4 صباحي / 2 راحة',
               pattern: [0, 0, 0, 0, -1, -1],
+              isMonth10: false,
             ),
           ];
 
@@ -202,131 +277,204 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
       showDragHandle: true,
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModalState) => Padding(
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                isEn ? 'Auto-Rotation Generator' : 'تدوير الورديات التلقائي',
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                isEn
-                    ? 'Fill your calendar automatically with a repeating shift cycle.'
-                    : 'املأ التقويم تلقائياً بنمط تدوير ورديات متكرر بضغطة زر.',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 14),
-              ...List.generate(presets.length, (i) {
-                final selected = presetIndex == i;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: ListTile(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      side: BorderSide(
-                        color: selected
-                            ? AppColors.primary
-                            : Colors.grey.shade300,
-                        width: selected ? 1.6 : 1,
+        builder: (ctx, setModalState) {
+          final isMonth10Selected = presets[presetIndex].isMonth10;
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    isEn ? 'Auto-Rotation Generator' : 'تدوير الورديات التلقائي',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    isEn
+                        ? 'Fill your calendar automatically with a repeating shift cycle.'
+                        : 'املأ التقويم تلقائياً بنمط تدوير ورديات متكرر بضغطة زر.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  ...List.generate(presets.length, (i) {
+                    final selected = presetIndex == i;
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: BorderSide(
+                            color: selected
+                                ? AppColors.primary
+                                : Colors.grey.shade300,
+                            width: selected ? 1.6 : 1,
+                          ),
+                        ),
+                        tileColor: selected
+                            ? AppColors.primary.withValues(alpha: 0.08)
+                            : null,
+                        leading: Icon(
+                          selected
+                              ? Icons.radio_button_checked_rounded
+                              : Icons.radio_button_off_rounded,
+                          color: selected ? AppColors.primary : Colors.grey,
+                        ),
+                        title: Text(
+                          presets[i].label,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        onTap: () => setModalState(() => presetIndex = i),
                       ),
-                    ),
-                    tileColor: selected
-                        ? AppColors.primary.withValues(alpha: 0.08)
-                        : null,
-                    leading: Icon(
-                      selected
-                          ? Icons.radio_button_checked_rounded
-                          : Icons.radio_button_off_rounded,
-                      color: selected ? AppColors.primary : Colors.grey,
-                    ),
-                    title: Text(
-                      presets[i].label,
+                    );
+                  }),
+                  const SizedBox(height: 6),
+                  if (isMonth10Selected) ...[
+                    Text(
+                      isEn
+                          ? 'Shift starting on day 2 of ${_displayedMonth.month}/${_displayedMonth.year}:'
+                          : 'الوردية التي تبدأ يوم 2 من شهر ${_displayedMonth.month}/${_displayedMonth.year}:',
                       style: const TextStyle(
-                        fontSize: 13.5,
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    onTap: () => setModalState(() => presetIndex = i),
-                  ),
-                );
-              }),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () async {
-                        final picked = await showDatePicker(
-                          context: ctx,
-                          initialDate: startDate,
-                          firstDate: DateTime(2024),
-                          lastDate: DateTime(2030),
-                        );
-                        if (picked != null) {
-                          setModalState(() => startDate = picked);
-                        }
-                      },
-                      icon: const Icon(Icons.calendar_today_rounded, size: 17),
-                      label: Text(
-                        '${isEn ? 'From' : 'من'}: ${formatIsoDateKey(startDate)}',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  DropdownButton<int>(
-                    value: totalDays,
-                    items: [14, 30, 60, 90, 180]
-                        .map(
-                          (d) => DropdownMenuItem(
-                            value: d,
-                            child: Text(isEn ? '$d days' : '$d يوم'),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (var idx = 0; idx < shiftCount; idx++)
+                          ChoiceChip(
+                            label: Text(
+                              s.shiftShortName(isTwoShift: isTwo, index: idx),
+                            ),
+                            selected: startShiftFor10Day == idx,
+                            onSelected: (_) =>
+                                setModalState(() => startShiftFor10Day = idx),
                           ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setModalState(() => totalDays = v);
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            isEn ? 'Number of months:' : 'عدد الشهور:',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        DropdownButton<int>(
+                          value: monthsFor10Day,
+                          items: [1, 2, 3, 6, 12]
+                              .map(
+                                (m) => DropdownMenuItem(
+                                  value: m,
+                                  child: Text(isEn ? '$m mo' : '$m شهر'),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) {
+                              setModalState(() => monthsFor10Day = v);
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ] else
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final picked = await showDatePicker(
+                                context: ctx,
+                                initialDate: startDate,
+                                firstDate: DateTime(2024),
+                                lastDate: DateTime(2030),
+                              );
+                              if (picked != null) {
+                                setModalState(() => startDate = picked);
+                              }
+                            },
+                            icon: const Icon(
+                              Icons.calendar_today_rounded,
+                              size: 17,
+                            ),
+                            label: Text(
+                              '${isEn ? 'From' : 'من'}: ${formatIsoDateKey(startDate)}',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        DropdownButton<int>(
+                          value: totalDays,
+                          items: [14, 30, 60, 90, 180]
+                              .map(
+                                (d) => DropdownMenuItem(
+                                  value: d,
+                                  child: Text(isEn ? '$d days' : '$d يوم'),
+                                ),
+                              )
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) setModalState(() => totalDays = v);
+                          },
+                        ),
+                      ],
+                    ),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: () {
+                      final generated = isMonth10Selected
+                          ? ShiftCalendarWidget.buildMonthDay10Rotation(
+                              year: _displayedMonth.year,
+                              month: _displayedMonth.month,
+                              monthsCount: monthsFor10Day,
+                              startingShiftIndex: startShiftFor10Day,
+                              shiftCount: shiftCount,
+                            )
+                          : ShiftCalendarWidget.buildRotationAssignments(
+                              startDate: startDate,
+                              totalDays: totalDays,
+                              pattern: presets[presetIndex].pattern,
+                            );
+                      widget.onChanged(
+                        widget.schedule.copyWith(
+                          calendarAssignments: [
+                            ...widget.schedule.calendarAssignments,
+                            ...generated,
+                          ],
+                        ),
+                      );
+                      Navigator.pop(ctx);
                     },
+                    icon: const Icon(Icons.auto_awesome_rounded),
+                    label: Text(
+                      isMonth10Selected
+                          ? (isEn
+                                ? 'Generate $monthsFor10Day Month(s)'
+                                : 'ملء التقويم ($monthsFor10Day شهر)')
+                          : (isEn
+                                ? 'Generate $totalDays Days'
+                                : 'ملء التقويم ($totalDays يوم)'),
+                    ),
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: () {
-                  final generated = ShiftCalendarWidget.buildRotationAssignments(
-                    startDate: startDate,
-                    totalDays: totalDays,
-                    pattern: presets[presetIndex].pattern,
-                  );
-                  widget.onChanged(
-                    widget.schedule.copyWith(
-                      calendarAssignments: [
-                        ...widget.schedule.calendarAssignments,
-                        ...generated,
-                      ],
-                    ),
-                  );
-                  Navigator.pop(ctx);
-                },
-                icon: const Icon(Icons.auto_awesome_rounded),
-                label: Text(
-                  isEn
-                      ? 'Generate $totalDays Days'
-                      : 'ملء التقويم ($totalDays يوم)',
-                ),
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }

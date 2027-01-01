@@ -1259,15 +1259,29 @@ class BasmatiMonitorService : Service() {
         if (todayAssign != null && todayAssign.optInt("shiftIndex", 0) < 0) return null
         val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
         val bufBefore = sched.optInt("bufferMinutesBefore", 45)
-        val bufAfter = sched.optInt("bufferMinutesAfter", 45)
         val grace = sched.optInt("graceMinutes", 15)
         val allShifts = getShifts(sched)
-        val match = allShifts.firstOrNull { it.matches(nowMin, bufBefore, bufAfter, false) } ?: return null
-        var diff = nowMin - match.startMin
-        if (match.startMin + match.durMin > 1440 && nowMin < match.startMin && diff < -720) {
-            diff = (nowMin + 1440) - match.startMin
+        val candidates = if (todayAssign != null) {
+            val idx = todayAssign.optInt("shiftIndex", 0)
+            allShifts.filter { it.index == idx }.ifEmpty { allShifts }
+        } else {
+            allShifts
         }
-        return if (diff <= grace) 0 else diff
+
+        var bestDiff: Int? = null
+        for (shift in candidates) {
+            var diff = nowMin - shift.startMin
+            if (diff > 720) diff -= 1440
+            if (diff < -720) diff += 1440
+            val earlyLimit = -(bufBefore + 30)
+            val lateLimit = min(240, shift.durMin / 2)
+            if (diff < earlyLimit || diff > lateLimit) continue
+            if (bestDiff == null || kotlin.math.abs(diff) < kotlin.math.abs(bestDiff)) {
+                bestDiff = diff
+            }
+        }
+        val d = bestDiff ?: return null
+        return if (d <= grace) 0 else d
     }
 
     private fun isoNow(date: Date): String =

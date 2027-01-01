@@ -630,5 +630,129 @@ void main() {
       expect(times.any((t) => t.shiftStart.day == 25), isFalse);
       expect(times.any((t) => t.shiftStart.day == 26), isTrue);
     });
+
+    test('fixes 472m late bug on fixed 8-16, 3x8h overlap, and midnight shift', () async {
+      // 1) دوام ثابت 08:00 - 16:00 وبصمة يدوية الساعة 15:52 -> لا يُحسب 472 د تأخير!
+      final fixed = WorkSchedule.egyptDefault();
+      expect(
+        GeofenceEngine.calculateLateMinutes(
+          schedule: fixed,
+          timestamp: DateTime(2027, 1, 1, 15, 52),
+        ),
+        isNull,
+      );
+
+      // 2) نظام 3 ورديات × 8 س (يبدأ 08:00) وبصمة 15:52 -> أقرب للوردية المسائية 16:00 (مبكراً 8 د -> 0)!
+      final threeShift = WorkSchedule.egyptDefault().copyWith(
+        shiftSystem: ShiftSystem.threeShifts8h,
+        firstShiftStartHour: 8,
+        firstShiftStartMinute: 0,
+        activeShiftIndices: const {0, 1, 2},
+      );
+      expect(
+        GeofenceEngine.calculateLateMinutes(
+          schedule: threeShift,
+          timestamp: DateTime(2027, 1, 1, 15, 52),
+        ),
+        0,
+      );
+      expect(
+        GeofenceEngine.calculateLateMinutes(
+          schedule: threeShift,
+          timestamp: DateTime(2027, 1, 1, 16, 20),
+        ),
+        20,
+      );
+      // 23:55 -> أقرب لمنتصف الليل 00:00 (مبكراً 5 د -> 0)!
+      expect(
+        GeofenceEngine.calculateLateMinutes(
+          schedule: threeShift,
+          timestamp: DateTime(2027, 1, 1, 23, 55),
+        ),
+        0,
+      );
+
+      // 3) إعادة حساب السجلات القديمة تصلّح سجل 472 د تلقائياً!
+      SharedPreferences.setMockInitialValues({});
+      final storage = await StorageService.create();
+      await storage.saveRecords([
+        AttendanceRecord(
+          id: 'old-472',
+          locationId: 'hq',
+          locationName: 'Port',
+          eventType: AttendanceEventType.enter,
+          triggeredAt: DateTime(2027, 1, 1, 15, 52),
+          status: AttendanceStatus.confirmed,
+          lateMinutes: 472,
+        ),
+      ]);
+      final controller = AppController(storage);
+      expect(controller.records.first.lateMinutes, 472);
+      await controller.recalculateAllLateMinutes();
+      expect(controller.records.first.lateMinutes, isNull);
+    });
+
+    test('generates 10-day month rotation (2-11 / 12-21 / 22-1)', () {
+      final list = ShiftCalendarWidget.buildMonthDay10Rotation(
+        year: 2027,
+        month: 1,
+        monthsCount: 2,
+        startingShiftIndex: 0,
+        shiftCount: 3,
+      );
+      expect(list.length, 6);
+      // يناير 2–11 (وردية 0)
+      expect(list[0].startDate, DateTime(2027, 1, 2));
+      expect(list[0].endDate, DateTime(2027, 1, 11));
+      expect(list[0].shiftIndex, 0);
+      // يناير 12–21 (وردية 1)
+      expect(list[1].startDate, DateTime(2027, 1, 12));
+      expect(list[1].endDate, DateTime(2027, 1, 21));
+      expect(list[1].shiftIndex, 1);
+      // يناير 22 – فبراير 1 (وردية 2)
+      expect(list[2].startDate, DateTime(2027, 1, 22));
+      expect(list[2].endDate, DateTime(2027, 2, 1));
+      expect(list[2].shiftIndex, 2);
+      // فبراير 2–11 (وردية 0)
+      expect(list[3].startDate, DateTime(2027, 2, 2));
+      expect(list[3].endDate, DateTime(2027, 2, 11));
+      expect(list[3].shiftIndex, 0);
+    });
+
+    test('evaluates periodic auto-backup due schedule (off/day/week/month)', () {
+      final now = DateTime(2027, 1, 10, 12, 0);
+      expect(
+        BackupService.isAutoBackupDue(
+          interval: 'off',
+          lastAutoBackupAt: null,
+          nowOverride: now,
+        ),
+        isFalse,
+      );
+      expect(
+        BackupService.isAutoBackupDue(
+          interval: 'daily',
+          lastAutoBackupAt: DateTime(2027, 1, 9, 10, 0).toIso8601String(),
+          nowOverride: now,
+        ),
+        isTrue,
+      );
+      expect(
+        BackupService.isAutoBackupDue(
+          interval: 'weekly',
+          lastAutoBackupAt: DateTime(2027, 1, 6, 12, 0).toIso8601String(),
+          nowOverride: now,
+        ),
+        isFalse,
+      );
+      expect(
+        BackupService.isAutoBackupDue(
+          interval: 'monthly',
+          lastAutoBackupAt: DateTime(2026, 12, 1, 12, 0).toIso8601String(),
+          nowOverride: now,
+        ),
+        isTrue,
+      );
+    });
   });
 }

@@ -335,7 +335,8 @@ class GeofenceEngine {
   }
 
   /// يحسب عدد دقائق التأخير عند بصمة الحضور فقط (بعد خصم فترة السماح `graceMinutes`).
-  /// يُرجع `0` إذا كان الحضور في الموعد أو داخل فترة السماح، أو `null` إذا كان اليوم إجازة/خارج الجدول.
+  /// يختار الوردية الأقرب لوقت البصمة (مع معالجة منتصف الليل)، ويُرجع `0` داخل فترة السماح
+  /// أو قبل موعد البدء، أو `null` إذا كان اليوم إجازة أو كانت البصمة بعيدة جداً عن بداية الوردية.
   static int? calculateLateMinutes({
     required WorkSchedule schedule,
     required DateTime timestamp,
@@ -345,19 +346,46 @@ class GeofenceEngine {
       return null;
     }
 
-    final shift = schedule.currentShiftAt(timestamp, includeBuffers: true);
-    if (shift == null) return null;
-
     final nowMinutes = timestamp.hour * 60 + timestamp.minute;
-    final startMinutes = shift.startMinutesOfDay;
 
-    var diff = nowMinutes - startMinutes;
-    // معالجة الوردية الليلية التي تبدأ قبل منتصف الليل وتصل بعده.
-    if (shift.crossesMidnight && nowMinutes < startMinutes && diff < -720) {
-      diff = (nowMinutes + 1440) - startMinutes;
+    int signedDiff(int startMinutes) {
+      var diff = nowMinutes - startMinutes;
+      if (diff > 720) diff -= 1440;
+      if (diff < -720) diff += 1440;
+      return diff;
     }
 
-    if (diff <= schedule.graceMinutes) return 0;
-    return diff;
+    ShiftWindow? bestShift;
+    int? bestDiff;
+
+    final candidates = <ShiftWindow>[];
+    if (todayAssign != null && !todayAssign.isDayOff) {
+      final assigned = schedule
+          .getShifts()
+          .where((s) => s.index == todayAssign.shiftIndex)
+          .toList();
+      if (assigned.isNotEmpty) {
+        candidates.addAll(assigned);
+      }
+    } else {
+      candidates.addAll(schedule.getShifts());
+    }
+
+    for (final shift in candidates) {
+      final diff = signedDiff(shift.startMinutesOfDay);
+      // نافذة منطقية لبصمة الحضور: قبل البدء بـ (bufferBefore + 30د) أو بعد البدء حتى نصف مدة الوردية (بحد أقصى 4 ساعات).
+      final earlyLimit = -(schedule.bufferMinutesBefore + 30);
+      final lateLimit = math.min(240, shift.durationMinutes ~/ 2);
+      if (diff < earlyLimit || diff > lateLimit) continue;
+
+      if (bestDiff == null || diff.abs() < bestDiff.abs()) {
+        bestDiff = diff;
+        bestShift = shift;
+      }
+    }
+
+    if (bestShift == null || bestDiff == null) return null;
+    if (bestDiff <= schedule.graceMinutes) return 0;
+    return bestDiff;
   }
 }

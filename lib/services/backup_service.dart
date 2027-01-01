@@ -125,4 +125,51 @@ class BackupService {
 
     return BackupData.fromJsonString(content);
   }
+
+  /// يتحقق مما إذا حان موعد المزامنة / النسخ الاحتياطي الدوري (يومي / أسبوعي / شهري).
+  static bool isAutoBackupDue({
+    required String interval,
+    required String? lastAutoBackupAt,
+    DateTime? nowOverride,
+  }) {
+    final days = switch (interval) {
+      'daily' => 1,
+      'weekly' => 7,
+      'monthly' => 30,
+      _ => 0,
+    };
+    if (days <= 0) return false;
+    if (lastAutoBackupAt == null || lastAutoBackupAt.isEmpty) return true;
+    final last = DateTime.tryParse(lastAutoBackupAt);
+    if (last == null) return true;
+    final now = nowOverride ?? DateTime.now();
+    return now.difference(last).inHours >= days * 24;
+  }
+
+  static Future<File> _autoBackupFile() async {
+    final dir = await getApplicationDocumentsDirectory();
+    return File('${dir.path}/basmati_auto_backup_latest.json');
+  }
+
+  static Future<DateTime> saveAutoBackupSnapshot({
+    required List<WorkLocation> locations,
+    required List<AttendanceRecord> records,
+    required AppSettings settings,
+  }) async {
+    final json = encodeBackup(
+      locations: locations,
+      records: records,
+      settings: settings,
+    );
+    final file = await _autoBackupFile();
+    await file.writeAsString(json, flush: true);
+    return DateTime.now();
+  }
+
+  static Future<BackupData?> restoreLatestAutoBackup() async {
+    final file = await _autoBackupFile();
+    if (!await file.exists()) return null;
+    final content = await file.readAsString();
+    return BackupData.fromJsonString(content);
+  }
 }

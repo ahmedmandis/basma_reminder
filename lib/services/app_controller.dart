@@ -153,6 +153,14 @@ class AppController extends ChangeNotifier {
       await NotificationService.schedulePreShiftReminders(settings: _settings);
     } catch (_) {}
 
+    try {
+      await recalculateAllLateMinutes();
+    } catch (_) {}
+
+    try {
+      await runAutoBackupIfDue();
+    } catch (_) {}
+
     await _restartLocationStreamIfPermitted();
     notifyListeners();
   }
@@ -754,6 +762,7 @@ class AppController extends ChangeNotifier {
     try {
       await NotificationService.schedulePreShiftReminders(settings: _settings);
     } catch (_) {}
+    await recalculateAllLateMinutes();
     if (monitoringChanged) {
       await _syncNativeGeofences();
     }
@@ -1019,6 +1028,7 @@ class AppController extends ChangeNotifier {
       eventType: nextEventType,
       note: note,
       lateMinutes: nextLateMinutes,
+      clearLateMinutes: nextLateMinutes == null,
       photoPath: photoPath,
       clearPhoto: clearPhoto,
     );
@@ -1029,6 +1039,36 @@ class AppController extends ChangeNotifier {
     await _storage?.saveRecords(_records);
     await _syncWidget();
     notifyListeners();
+  }
+
+  /// يعيد حساب دقائق التأخير لجميع بصمات الحضور الحقيقية لتصحيح أي قيم قديمة أو بعد تعديل الوردية.
+  Future<void> recalculateAllLateMinutes() async {
+    var changed = false;
+    final nextList = _records.map((r) {
+      if (r.isSimulated || r.eventType != AttendanceEventType.enter) return r;
+      final loc = _locations.where((l) => l.id == r.locationId).firstOrNull;
+      final schedule = loc != null
+          ? loc.effectiveSchedule(_settings.globalSchedule)
+          : _settings.globalSchedule;
+      final recalculated = GeofenceEngine.calculateLateMinutes(
+        schedule: schedule,
+        timestamp: r.triggeredAt,
+      );
+      if (recalculated != r.lateMinutes) {
+        changed = true;
+        return r.copyWith(
+          lateMinutes: recalculated,
+          clearLateMinutes: recalculated == null,
+        );
+      }
+      return r;
+    }).toList();
+
+    if (changed) {
+      _records = nextList;
+      await _storage?.saveRecords(_records);
+      notifyListeners();
+    }
   }
 
   // --- النسخ الاحتياطي والاستعادة (JSON) ---
@@ -1050,6 +1090,52 @@ class AppController extends ChangeNotifier {
 
   Future<BackupData?> restoreBackupJson() async {
     final data = await BackupService.pickAndReadBackup();
+    if (data == null) return null;
+
+    _locations = data.locations;
+    _records = data.records
+      ..sort((a, b) => b.triggeredAt.compareTo(a.triggeredAt));
+    _settings = data.settings;
+    _pendingReminder = null;
+
+    await _storage?.saveLocations(_locations);
+    await _storage?.saveRecords(_records);
+    await _storage?.saveSettings(_settings);
+    try {
+      await NotificationService.schedulePreShiftReminders(settings: _settings);
+    } catch (_) {}
+    await _storage?.savePendingReminder(null);
+    await _syncNativeGeofences();
+    await _syncWidget();
+    notifyListeners();
+    return data;
+  }
+
+  /// يحفظ نسخة احتياطية تلقائية محلية عند حلول موعدها (يومي / أسبوعي / شهري).
+  Future<void> runAutoBackupIfDue() async {
+    if (!BackupService.isAutoBackupDue(
+      interval: _settings.autoBackupInterval,
+      lastAutoBackupAt: _settings.lastAutoBackupAt,
+    )) {
+      return;
+    }
+    try {
+      final at = await BackupService.saveAutoBackupSnapshot(
+        locations: _locations,
+        records: _records,
+        settings: _settings,
+      );
+      _settings = _settings.copyWith(lastAutoBackupAt: at.toIso8601String());
+      await _storage?.saveSettings(_settings);
+      await _storage?.addDiagLog(
+        'تم حفظ نسخة احتياطية تلقائية (${_settings.autoBackupInterval})',
+      );
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<BackupData?> restoreLatestAutoBackup() async {
+    final data = await BackupService.restoreLatestAutoBackup();
     if (data == null) return null;
 
     _locations = data.locations;

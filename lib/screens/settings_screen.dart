@@ -532,6 +532,93 @@ class SettingsScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  Text(
+                    isEn
+                        ? 'Periodic Auto-Backup / Sync'
+                        : 'المزامنة والنسخ الاحتياطي التلقائي الدوري',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SegmentedButton<String>(
+                    segments: [
+                      ButtonSegment(
+                        value: 'off',
+                        label: Text(isEn ? 'Off' : 'إيقاف'),
+                      ),
+                      ButtonSegment(
+                        value: 'daily',
+                        label: Text(isEn ? 'Day' : 'يومي'),
+                      ),
+                      ButtonSegment(
+                        value: 'weekly',
+                        label: Text(isEn ? 'Week' : 'أسبوعي'),
+                      ),
+                      ButtonSegment(
+                        value: 'monthly',
+                        label: Text(isEn ? 'Month' : 'شهري'),
+                      ),
+                    ],
+                    selected: {settings.autoBackupInterval},
+                    onSelectionChanged: (sel) => controller.updateSettings(
+                      settings.copyWith(autoBackupInterval: sel.first),
+                    ),
+                  ),
+                  if (settings.lastAutoBackupAt != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      () {
+                        final dt = DateTime.tryParse(settings.lastAutoBackupAt!);
+                        if (dt == null) return '';
+                        final text =
+                            '${formatDate(dt, isEn: isEn)} • ${formatTime12(dt, isEn: isEn)}';
+                        return isEn
+                            ? 'Last auto-backup: $text'
+                            : 'آخر نسخة تلقائية: $text';
+                      }(),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.success,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      try {
+                        final data = await controller.restoreLatestAutoBackup();
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              data == null
+                                  ? (isEn
+                                        ? 'No auto-backup found yet'
+                                        : 'لا توجد نسخة تلقائية محفوظة بعد')
+                                  : (isEn
+                                        ? 'Restored auto-backup (${data.locations.length} site(s), ${data.records.length} record(s)) ✓'
+                                        : 'تمت استعادة آخر نسخة تلقائية (${data.locations.length} موقع، ${data.records.length} سجل) ✓'),
+                            ),
+                          ),
+                        );
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text('$e')),
+                          );
+                        }
+                      }
+                    },
+                    icon: const Icon(Icons.history_toggle_off_rounded, size: 18),
+                    label: Text(
+                      isEn
+                          ? 'Restore Latest Auto-Backup'
+                          : 'استعادة آخر نسخة تلقائية',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(

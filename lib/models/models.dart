@@ -456,27 +456,37 @@ class WorkSchedule {
     final ba = includeBuffers ? bufferMinutesAfter : 0;
     final shifts = getShifts();
 
+    int circularDistToStart(int startMin) {
+      var d = (nowMinutes - startMin).abs();
+      if (d > 720) d = 1440 - d;
+      return d;
+    }
+
+    ShiftWindow? best;
+    var bestDist = 999999;
+
     for (final s in shifts) {
-      if (s.matchesMinutes(
+      final matchesToday = s.matchesMinutes(
         nowMinutes: nowMinutes,
         bufferBefore: bb,
         bufferAfter: ba,
         checkFromPreviousDay: false,
-      )) {
-        return s;
-      }
-    }
-    for (final s in shifts) {
-      if (s.matchesMinutes(
+      );
+      final matchesPrev = s.matchesMinutes(
         nowMinutes: nowMinutes,
         bufferBefore: bb,
         bufferAfter: ba,
         checkFromPreviousDay: true,
-      )) {
-        return s;
+      );
+      if (matchesToday || matchesPrev) {
+        final d = circularDistToStart(s.startMinutesOfDay);
+        if (d < bestDist) {
+          bestDist = d;
+          best = s;
+        }
       }
     }
-    return null;
+    return best;
   }
 
   /// يتحقق من مطابقة الوقت الحالي إما مع تعيين التقويم لليوم/الأمس أو الجدول الأسبوعي.
@@ -881,6 +891,7 @@ class AttendanceRecord {
     bool? isSimulated,
     String? note,
     int? lateMinutes,
+    bool clearLateMinutes = false,
     String? photoPath,
     bool clearPhoto = false,
   }) {
@@ -895,7 +906,7 @@ class AttendanceRecord {
       distanceMeters: distanceMeters ?? this.distanceMeters,
       isSimulated: isSimulated ?? this.isSimulated,
       note: note ?? this.note,
-      lateMinutes: lateMinutes ?? this.lateMinutes,
+      lateMinutes: clearLateMinutes ? null : (lateMinutes ?? this.lateMinutes),
       photoPath: clearPhoto ? null : (photoPath ?? this.photoPath),
     );
   }
@@ -1034,6 +1045,8 @@ class AppSettings {
   final int sickLeaveUsed;
   final bool preShiftReminderEnabled;
   final int preShiftReminderMinutes;
+  final String autoBackupInterval; // 'off' | 'daily' | 'weekly' | 'monthly'
+  final String? lastAutoBackupAt;
 
   const AppSettings({
     required this.globalSchedule,
@@ -1061,6 +1074,8 @@ class AppSettings {
     this.sickLeaveUsed = 0,
     this.preShiftReminderEnabled = true,
     this.preShiftReminderMinutes = 10,
+    this.autoBackupInterval = 'weekly',
+    this.lastAutoBackupAt,
   });
 
   factory AppSettings.defaults() =>
@@ -1095,6 +1110,8 @@ class AppSettings {
     int? sickLeaveUsed,
     bool? preShiftReminderEnabled,
     int? preShiftReminderMinutes,
+    String? autoBackupInterval,
+    String? lastAutoBackupAt,
   }) {
     return AppSettings(
       globalSchedule: globalSchedule ?? this.globalSchedule,
@@ -1125,6 +1142,8 @@ class AppSettings {
           preShiftReminderEnabled ?? this.preShiftReminderEnabled,
       preShiftReminderMinutes:
           preShiftReminderMinutes ?? this.preShiftReminderMinutes,
+      autoBackupInterval: autoBackupInterval ?? this.autoBackupInterval,
+      lastAutoBackupAt: lastAutoBackupAt ?? this.lastAutoBackupAt,
     );
   }
 
@@ -1154,6 +1173,8 @@ class AppSettings {
     'sickLeaveUsed': sickLeaveUsed,
     'preShiftReminderEnabled': preShiftReminderEnabled,
     'preShiftReminderMinutes': preShiftReminderMinutes,
+    'autoBackupInterval': autoBackupInterval,
+    'lastAutoBackupAt': lastAutoBackupAt,
   };
 
   factory AppSettings.fromMap(Map<String, dynamic> map) {
@@ -1189,6 +1210,8 @@ class AppSettings {
           map['preShiftReminderEnabled'] as bool? ?? true,
       preShiftReminderMinutes:
           (map['preShiftReminderMinutes'] as num?)?.toInt() ?? 10,
+      autoBackupInterval: map['autoBackupInterval'] as String? ?? 'weekly',
+      lastAutoBackupAt: map['lastAutoBackupAt'] as String?,
     );
   }
 }
