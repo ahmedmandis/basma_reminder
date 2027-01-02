@@ -6,6 +6,7 @@ import 'package:basma_reminder/services/backup_service.dart';
 import 'package:basma_reminder/services/export_service.dart';
 import 'package:basma_reminder/services/geofence_engine.dart';
 import 'package:basma_reminder/services/notification_service.dart';
+import 'package:basma_reminder/services/report_service.dart';
 import 'package:basma_reminder/services/storage_service.dart';
 import 'package:basma_reminder/services/widget_service.dart';
 import 'package:basma_reminder/services/wifi_service.dart';
@@ -914,6 +915,211 @@ void main() {
       );
       expect(night.daysInfo, 'Day 1/10 • 9d left');
       expect(night.timeLeft, '5h 45m left');
+    });
+  });
+
+  group('v1.4.0 features', () {
+    test('round-trips v1.4.0 AppSettings fields cleanly', () {
+      final s = AppSettings.defaults().copyWith(
+        annualLeaveTotal: 30,
+        casualLeaveTotal: 7,
+        sickLeaveTotal: 14,
+        rotationCycleStartDay: 5,
+        rotationReverseOrder: true,
+        rotationMonthsCount: 6,
+        rotationStartShiftIndex: 2,
+        hourlyRate: 100.0,
+        overtimeMultiplier: 1.5,
+        deductionMultiplier: 1.0,
+        currencySymbol: 'ج.م',
+        shiftChangeReminderEnabled: true,
+        shiftChangeReminderHour: 21,
+        forgotCheckoutReminderEnabled: true,
+        forgotCheckoutDelayMinutes: 45,
+        commuteReminderEnabled: true,
+        commuteMinutes: 40,
+      );
+      final parsed = AppSettings.fromMap(s.toMap());
+      expect(parsed.annualLeaveTotal, 30);
+      expect(parsed.casualLeaveTotal, 7);
+      expect(parsed.sickLeaveTotal, 14);
+      expect(parsed.rotationCycleStartDay, 5);
+      expect(parsed.rotationReverseOrder, isTrue);
+      expect(parsed.rotationMonthsCount, 6);
+      expect(parsed.rotationStartShiftIndex, 2);
+      expect(parsed.hourlyRate, 100.0);
+      expect(parsed.shiftChangeReminderHour, 21);
+      expect(parsed.forgotCheckoutDelayMinutes, 45);
+      expect(parsed.commuteReminderEnabled, isTrue);
+      expect(parsed.commuteMinutes, 40);
+    });
+
+    test('computes monthly summary, overtime pay, late deduction, and missing checkout', () {
+      final settings = AppSettings.defaults().copyWith(
+        hourlyRate: 60.0,
+        overtimeMultiplier: 1.5,
+        deductionMultiplier: 1.0,
+        currencySymbol: 'ج.م',
+        globalSchedule: WorkSchedule.egyptDefault().copyWith(
+          shiftSystem: ShiftSystem.threeShifts8h,
+          firstShiftStartHour: 8,
+          firstShiftStartMinute: 0,
+        ),
+      );
+      final records = [
+        // Day 1: 08:00 -> 18:00 (10h worked, 8h expected => 2h OT = 180 EGP), 0 late
+        AttendanceRecord(
+          id: 'e1',
+          locationId: 'hq',
+          locationName: 'Port',
+          eventType: AttendanceEventType.enter,
+          triggeredAt: DateTime(2027, 1, 2, 8, 0),
+          status: AttendanceStatus.confirmed,
+        ),
+        AttendanceRecord(
+          id: 'x1',
+          locationId: 'hq',
+          locationName: 'Port',
+          eventType: AttendanceEventType.exit,
+          triggeredAt: DateTime(2027, 1, 2, 18, 0),
+          status: AttendanceStatus.confirmed,
+        ),
+        // Day 2: check-in only (30m late => 30 EGP deduction), missing checkout
+        AttendanceRecord(
+          id: 'e2',
+          locationId: 'hq',
+          locationName: 'Port',
+          eventType: AttendanceEventType.enter,
+          triggeredAt: DateTime(2027, 1, 3, 8, 30),
+          status: AttendanceStatus.confirmed,
+          lateMinutes: 30,
+        ),
+      ];
+      final summary = ReportService.buildMonthlySummary(
+        records: records,
+        settings: settings,
+        year: 2027,
+        month: 1,
+      );
+      expect(summary.workDays, 2);
+      expect(summary.missingCheckoutDays, 1);
+      expect(summary.overtimeDuration, const Duration(hours: 2));
+      expect(summary.lateMinutes, 30);
+      expect(summary.overtimePay, closeTo(180.0, 0.01));
+      expect(summary.lateDeduction, closeTo(30.0, 0.01));
+      expect(summary.netAdjustment, closeTo(150.0, 0.01));
+      expect(summary.punctualityPercent, closeTo(50.0, 0.01));
+    });
+
+    test('exports valid RFC 5545 .ics calendar for shift ranges', () {
+      final schedule = WorkSchedule.egyptDefault().copyWith(
+        shiftSystem: ShiftSystem.threeShifts8h,
+        calendarAssignments: [
+          ShiftAssignment(
+            id: 'shift-1',
+            startDate: DateTime(2027, 1, 2),
+            endDate: DateTime(2027, 1, 11),
+            shiftIndex: 0,
+          ),
+        ],
+      );
+      final ics = ReportService.buildShiftIcsCalendar(
+        schedule: schedule,
+        isEn: true,
+      );
+      expect(ics, contains('BEGIN:VCALENDAR'));
+      expect(ics, contains('BEGIN:VEVENT'));
+      expect(ics, contains('DTSTART;VALUE=DATE:20270102'));
+      expect(ics, contains('DTEND;VALUE=DATE:20270112')); // exclusive end
+      expect(ics, contains('END:VCALENDAR'));
+    });
+
+    test('computes shift-change eve reminders and commute reminders', () {
+      final settings = AppSettings.defaults().copyWith(
+        shiftChangeReminderEnabled: true,
+        shiftChangeReminderHour: 20,
+        commuteReminderEnabled: true,
+        commuteMinutes: 45,
+        skipEgyptianHolidays: false,
+        globalSchedule: WorkSchedule.egyptDefault().copyWith(
+          shiftSystem: ShiftSystem.threeShifts8h,
+          firstShiftStartHour: 8,
+          firstShiftStartMinute: 0,
+          calendarAssignments: [
+            ShiftAssignment(
+              id: 'a1',
+              startDate: DateTime(2027, 1, 2),
+              endDate: DateTime(2027, 1, 11),
+              shiftIndex: 0,
+            ),
+            ShiftAssignment(
+              id: 'a2',
+              startDate: DateTime(2027, 1, 12),
+              endDate: DateTime(2027, 1, 21),
+              shiftIndex: 1, // 16:00 start
+            ),
+          ],
+        ),
+      );
+      final changes = NotificationService.computeShiftChangeReminders(
+        settings: settings,
+        nowOverride: DateTime(2027, 1, 10, 9, 0),
+        daysAhead: 20,
+      );
+      expect(changes.length, 1);
+      expect(changes.first.remindAt, DateTime(2027, 1, 11, 20, 0));
+      expect(changes.first.shift.index, 1);
+
+      final commutes = NotificationService.computeCommuteReminders(
+        settings: settings,
+        nowOverride: DateTime(2027, 1, 12, 10, 0),
+        daysAhead: 2,
+      );
+      expect(commutes.isNotEmpty, isTrue);
+      expect(commutes.first.remindAt, DateTime(2027, 1, 12, 15, 15));
+    });
+
+    test('AI Assistant computes month-over-month trend comparison', () {
+      final settings = AppSettings.defaults();
+      final records = [
+        // Dec 2026: 2 late punches
+        AttendanceRecord(
+          id: 'd1',
+          locationId: 'hq',
+          locationName: 'HQ',
+          eventType: AttendanceEventType.enter,
+          triggeredAt: DateTime(2026, 12, 5, 8, 30),
+          status: AttendanceStatus.confirmed,
+          lateMinutes: 30,
+        ),
+        AttendanceRecord(
+          id: 'd2',
+          locationId: 'hq',
+          locationName: 'HQ',
+          eventType: AttendanceEventType.enter,
+          triggeredAt: DateTime(2026, 12, 6, 8, 25),
+          status: AttendanceStatus.confirmed,
+          lateMinutes: 25,
+        ),
+        // Jan 2027: on time!
+        AttendanceRecord(
+          id: 'j1',
+          locationId: 'hq',
+          locationName: 'HQ',
+          eventType: AttendanceEventType.enter,
+          triggeredAt: DateTime(2027, 1, 2, 7, 55),
+          status: AttendanceStatus.confirmed,
+        ),
+      ];
+      final report = AiAssistantService.generateInsights(
+        records: records,
+        settings: settings,
+        nowOverride: DateTime(2027, 1, 5, 10, 0),
+      );
+      expect(report.healthScore, 100);
+      expect(report.prevMonthLateCount, 2);
+      expect(report.healthScoreDelta, greaterThan(0));
+      expect(report.monthTrendSummary, contains('أفضل'));
     });
   });
 }

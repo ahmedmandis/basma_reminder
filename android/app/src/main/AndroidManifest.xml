@@ -95,6 +95,17 @@
                 android:resource="@xml/basmati_widget_info" />
         </receiver>
         <receiver
+            android:name=".BasmatiMiniWidgetProvider"
+            android:exported="true"
+            android:label="بصمتي (صغير 2×2)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/basmati_widget_mini_info" />
+        </receiver>
+        <receiver
             android:name="es.antonborri.home_widget.HomeWidgetBackgroundReceiver"
             android:exported="true">
             <intent-filter>

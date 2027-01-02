@@ -379,6 +379,7 @@ class WidgetService {
             : (isEn ? 'Day Off' : 'إجازة اليوم'),
       );
       await HomeWidget.updateWidget(androidName: kAndroidWidgetProviderName);
+      await HomeWidget.updateWidget(androidName: 'BasmatiMiniWidgetProvider');
     } catch (e) {
       debugPrint('WidgetService.syncState error: $e');
     }

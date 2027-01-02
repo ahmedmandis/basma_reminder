@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../l10n/app_strings.dart';
 import '../models/models.dart';
 import '../services/app_controller.dart';
+import '../services/report_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 
@@ -549,6 +550,12 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final totalLateMinutes = filtered
         .where((r) => !r.isSimulated && r.isLate)
         .fold<int>(0, (sum, r) => sum + (r.lateMinutes ?? 0));
+    final monthlySummary = ReportService.buildMonthlySummary(
+      records: controller.records,
+      settings: controller.settings,
+      year: _selectedMonth.year,
+      month: _selectedMonth.month,
+    );
 
     final grouped = <String, List<AttendanceRecord>>{};
     for (final rec in filtered) {
@@ -564,32 +571,79 @@ class _HistoryScreenState extends State<HistoryScreen> {
           style: const TextStyle(fontWeight: FontWeight.w800),
         ),
         actions: [
-          IconButton(
-            tooltip: s.exportCsvTooltip,
-            onPressed: filtered.isEmpty || controller.isBusy
-                ? null
-                : () async {
-                    try {
-                      await controller.exportRecordsCsv(
-                        subset: filtered,
-                        isEn: isEn,
-                      );
-                    } catch (e) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(s.exportFailed(e.toString()))),
-                        );
-                      }
-                    }
-                  },
-            icon: controller.isBusy
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.file_download_rounded),
-          ),
+          if (controller.isBusy)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14),
+              child: Center(
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            )
+          else
+            PopupMenuButton<String>(
+              tooltip: isEn ? 'Export Report' : 'تصدير التقرير',
+              icon: const Icon(Icons.file_download_rounded),
+              onSelected: (choice) async {
+                try {
+                  if (choice == 'pdf') {
+                    await ReportService.exportAndSharePdf(
+                      summary: monthlySummary,
+                      records: filtered,
+                      settings: controller.settings,
+                    );
+                  } else if (choice == 'csv') {
+                    await controller.exportRecordsCsv(
+                      subset: filtered,
+                      isEn: isEn,
+                    );
+                  }
+                } catch (e) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(s.exportFailed(e.toString()))),
+                    );
+                  }
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: 'pdf',
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.picture_as_pdf_rounded,
+                        color: AppColors.danger,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        isEn ? 'Export PDF Report' : 'تصدير تقرير PDF',
+                      ),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'csv',
+                  enabled: filtered.isNotEmpty,
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.table_chart_rounded,
+                        color: AppColors.success,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        isEn ? 'Export CSV (Excel)' : 'تصدير CSV (Excel)',
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
@@ -663,6 +717,83 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ),
             ],
           ),
+          if (monthlySummary.workDays > 0 || monthlySummary.dayOffDays > 0) ...[
+            const SizedBox(height: 8),
+            Card(
+              color: AppColors.primary.withValues(alpha: 0.06),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.insights_rounded,
+                          size: 16,
+                          color: AppColors.primary,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            isEn
+                                ? 'Punctuality ${monthlySummary.punctualityPercent.round()}% • Worked ${formatDuration(monthlySummary.totalWorked, isEn: true)}'
+                                : 'الالتزام ${monthlySummary.punctualityPercent.round()}% • ساعات العمل ${formatDuration(monthlySummary.totalWorked, isEn: false)}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        if (monthlySummary.overtimeDuration > Duration.zero)
+                          Text(
+                            isEn
+                                ? '+${formatDuration(monthlySummary.overtimeDuration, isEn: true)} OT'
+                                : 'إضافي ${formatDuration(monthlySummary.overtimeDuration, isEn: false)}',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.success,
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (monthlySummary.hasRate) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        isEn
+                            ? 'Est. OT: +${monthlySummary.overtimePay.toStringAsFixed(1)} | Deduction: -${monthlySummary.lateDeduction.toStringAsFixed(1)} | Net: ${monthlySummary.netAdjustment >= 0 ? '+' : ''}${monthlySummary.netAdjustment.toStringAsFixed(1)} ${monthlySummary.currencySymbol}'
+                            : 'الإضافي: +${monthlySummary.overtimePay.toStringAsFixed(1)} | الخصم: -${monthlySummary.lateDeduction.toStringAsFixed(1)} | الصافي: ${monthlySummary.netAdjustment >= 0 ? '+' : ''}${monthlySummary.netAdjustment.toStringAsFixed(1)} ${monthlySummary.currencySymbol}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: monthlySummary.netAdjustment >= 0
+                              ? AppColors.success
+                              : AppColors.danger,
+                        ),
+                      ),
+                    ],
+                    if (monthlySummary.missingCheckoutDays > 0) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        isEn
+                            ? '⚠ ${monthlySummary.missingCheckoutDays} day(s) missing check-out punch'
+                            : '⚠ يوجد ${monthlySummary.missingCheckoutDays} يوم بدون بصمة انصراف',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppColors.warning,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           TextField(
             controller: _searchCtrl,

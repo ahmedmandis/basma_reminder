@@ -408,44 +408,217 @@ class SettingsScreen extends StatelessWidget {
 
           const SizedBox(height: 18),
 
-          // --- رصيد الإجازات ---
+          // --- رصيد الإجازات (قابل للتعديل بالكامل بالكتابة) ---
           _SectionTitle(isEn ? 'Leave Balance' : 'رصيد الإجازات'),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Text(
+                    isEn
+                        ? 'Tap any number or total to type a custom value.'
+                        : 'اضغط على الرقم أو الإجمالي لكتابة القيمة التي تريدها بنفسك.',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                   _LeaveCounterRow(
-                    label: isEn ? 'Annual Leave Used' : 'الإجازة السنوية المستخدمة',
+                    label: isEn ? 'Annual Leave' : 'الإجازة السنوية',
                     used: settings.annualLeaveUsed,
                     total: settings.annualLeaveTotal,
                     isEn: isEn,
                     onChange: (v) => controller.updateSettings(
-                      settings.copyWith(annualLeaveUsed: v.clamp(0, 60)),
+                      settings.copyWith(annualLeaveUsed: v.clamp(0, 365)),
+                    ),
+                    onTotalChange: (v) => controller.updateSettings(
+                      settings.copyWith(annualLeaveTotal: v.clamp(0, 365)),
                     ),
                   ),
-                  const Divider(height: 12),
+                  const Divider(height: 14),
                   _LeaveCounterRow(
-                    label: isEn ? 'Casual Leave Used' : 'الإجازة العارضة المستخدمة',
+                    label: isEn ? 'Casual Leave' : 'الإجازة العارضة',
                     used: settings.casualLeaveUsed,
                     total: settings.casualLeaveTotal,
                     isEn: isEn,
                     onChange: (v) => controller.updateSettings(
-                      settings.copyWith(casualLeaveUsed: v.clamp(0, 30)),
+                      settings.copyWith(casualLeaveUsed: v.clamp(0, 365)),
+                    ),
+                    onTotalChange: (v) => controller.updateSettings(
+                      settings.copyWith(casualLeaveTotal: v.clamp(0, 365)),
                     ),
                   ),
-                  const Divider(height: 12),
+                  const Divider(height: 14),
                   _LeaveCounterRow(
-                    label: isEn ? 'Sick Leave Used' : 'الإجازة المرضية المستخدمة',
+                    label: isEn ? 'Sick Leave' : 'الإجازة المرضية',
                     used: settings.sickLeaveUsed,
-                    total: null,
+                    total: settings.sickLeaveTotal,
+                    isOptionalTotal: true,
                     isEn: isEn,
                     onChange: (v) => controller.updateSettings(
-                      settings.copyWith(sickLeaveUsed: v.clamp(0, 90)),
+                      settings.copyWith(sickLeaveUsed: v.clamp(0, 365)),
+                    ),
+                    onTotalChange: (v) => controller.updateSettings(
+                      settings.copyWith(sickLeaveTotal: v.clamp(0, 365)),
                     ),
                   ),
                 ],
               ),
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
+          // --- التنبيهات الذكية (v1.4.0) ---
+          _SectionTitle(isEn ? 'Smart Reminders' : 'التنبيهات الذكية'),
+          Card(
+            child: Column(
+              children: [
+                SwitchListTile(
+                  secondary: const Icon(Icons.swap_horiz_rounded),
+                  title: Text(
+                    isEn
+                        ? 'Shift Change Eve Alert'
+                        : 'تنبيه قبل تغيير الوردية بيوم',
+                  ),
+                  subtitle: Text(
+                    isEn
+                        ? 'Notify the evening before at ${formatHourMinute12(settings.shiftChangeReminderHour, 0, isEn: true)}'
+                        : 'إشعار مساء اليوم السابق الساعة ${formatHourMinute12(settings.shiftChangeReminderHour, 0, isEn: false)}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  value: settings.shiftChangeReminderEnabled,
+                  onChanged: (v) => controller.updateSettings(
+                    settings.copyWith(shiftChangeReminderEnabled: v),
+                  ),
+                ),
+                if (settings.shiftChangeReminderEnabled)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final h in [18, 19, 20, 21, 22])
+                          ChoiceChip(
+                            label: Text(
+                              formatHourMinute12(h, 0, isEn: isEn),
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            selected: settings.shiftChangeReminderHour == h,
+                            onSelected: (_) => controller.updateSettings(
+                              settings.copyWith(shiftChangeReminderHour: h),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.logout_rounded),
+                  title: Text(
+                    isEn
+                        ? 'Forgot Punch-Out Alert'
+                        : 'تنبيه نسيان بصمة الانصراف',
+                  ),
+                  subtitle: Text(
+                    isEn
+                        ? 'Remind ${settings.forgotCheckoutDelayMinutes}m after shift ends if no check-out logged'
+                        : 'تذكير بعد نهاية الشفت بـ ${settings.forgotCheckoutDelayMinutes} دقيقة لو مبصمتش انصراف',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  value: settings.forgotCheckoutReminderEnabled,
+                  onChanged: (v) => controller.updateSettings(
+                    settings.copyWith(forgotCheckoutReminderEnabled: v),
+                  ),
+                ),
+                if (settings.forgotCheckoutReminderEnabled)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final m in [15, 30, 45, 60])
+                          ChoiceChip(
+                            label: Text(
+                              isEn ? '${m}m' : '$m د',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            selected: settings.forgotCheckoutDelayMinutes == m,
+                            onSelected: (_) => controller.updateSettings(
+                              settings.copyWith(forgotCheckoutDelayMinutes: m),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                const Divider(height: 1),
+                SwitchListTile(
+                  secondary: const Icon(Icons.directions_car_rounded),
+                  title: Text(
+                    isEn ? '"Time to Leave" Alert' : 'تذكير «امتى أتحرك؟»',
+                  ),
+                  subtitle: Text(
+                    isEn
+                        ? 'Notify ${settings.commuteMinutes}m before shift start based on commute time'
+                        : 'تذكير قبل بداية الشفت بـ ${settings.commuteMinutes} دقيقة حسب مدة مشوارك',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  value: settings.commuteReminderEnabled,
+                  onChanged: (v) => controller.updateSettings(
+                    settings.copyWith(commuteReminderEnabled: v),
+                  ),
+                ),
+                if (settings.commuteReminderEnabled)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                    child: Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final m in [15, 20, 30, 45, 60, 90])
+                          ChoiceChip(
+                            label: Text(
+                              isEn ? '${m}m' : '$m د',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            selected: settings.commuteMinutes == m,
+                            onSelected: (_) => controller.updateSettings(
+                              settings.copyWith(commuteMinutes: m),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 18),
+
+          // --- الأوفر تايم والخصومات التقديرية (v1.4.0) ---
+          _SectionTitle(
+            isEn
+                ? 'Overtime & Deduction Estimate'
+                : 'الأوفر تايم والخصومات التقديرية',
+          ),
+          Card(
+            child: _OvertimeSettingsCard(
+              hourlyRate: settings.hourlyRate,
+              overtimeMultiplier: settings.overtimeMultiplier,
+              deductionMultiplier: settings.deductionMultiplier,
+              currencySymbol: settings.currencySymbol,
+              isEn: isEn,
+              onSave: (rate, otMult, dedMult, currency) =>
+                  controller.updateSettings(
+                    settings.copyWith(
+                      hourlyRate: rate,
+                      overtimeMultiplier: otMult,
+                      deductionMultiplier: dedMult,
+                      currencySymbol: currency,
+                    ),
+                  ),
             ),
           ),
 
@@ -1145,20 +1318,71 @@ class _LeaveCounterRow extends StatelessWidget {
   final String label;
   final int used;
   final int? total;
+  final bool isOptionalTotal;
   final bool isEn;
   final ValueChanged<int> onChange;
+  final ValueChanged<int>? onTotalChange;
 
   const _LeaveCounterRow({
     required this.label,
     required this.used,
     required this.total,
+    this.isOptionalTotal = false,
     required this.isEn,
     required this.onChange,
+    this.onTotalChange,
   });
+
+  Future<void> _promptNumber(
+    BuildContext context, {
+    required String title,
+    required int initialValue,
+    required ValueChanged<int> onSubmit,
+    String? helper,
+  }) async {
+    final ctrl = TextEditingController(text: '$initialValue');
+    final result = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: InputDecoration(
+                hintText: isEn ? 'Enter days' : 'أدخل عدد الأيام',
+                helperText: helper,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(isEn ? 'Cancel' : 'إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final parsed = int.tryParse(ctrl.text.trim()) ?? initialValue;
+              Navigator.pop(ctx, parsed.clamp(0, 365));
+            },
+            child: Text(isEn ? 'Save' : 'حفظ'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (result != null) onSubmit(result);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final remaining = total != null ? (total! - used).clamp(0, total!) : null;
+    final hasCap = total != null && total! > 0;
+    final remaining = hasCap ? (total! - used).clamp(0, total!) : null;
     return Row(
       children: [
         Expanded(
@@ -1172,18 +1396,61 @@ class _LeaveCounterRow extends StatelessWidget {
                   fontSize: 13,
                 ),
               ),
-              if (remaining != null)
-                Text(
-                  isEn
-                      ? '$remaining of $total day(s) remaining'
-                      : 'المتبقي: $remaining من $total يوم',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    color: remaining <= 3
-                        ? AppColors.danger
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
+              const SizedBox(height: 2),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: onTotalChange == null
+                    ? null
+                    : () => _promptNumber(
+                        context,
+                        title: isEn
+                            ? 'Set $label Total'
+                            : 'تعديل إجمالي $label',
+                        initialValue: total ?? 0,
+                        helper: isOptionalTotal
+                            ? (isEn
+                                  ? 'Use 0 for no fixed limit'
+                                  : 'ضع 0 إذا لم يوجد حد ثابت')
+                            : null,
+                        onSubmit: onTotalChange!,
+                      ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          remaining != null
+                              ? (isEn
+                                    ? 'Left: $remaining / $total'
+                                    : 'المتبقي: $remaining من $total يوم')
+                              : (isEn
+                                    ? 'Total: Unlimited (tap to set)'
+                                    : 'الإجمالي: غير محدد (اضغط للتعديل)'),
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: remaining != null && remaining <= 3
+                                ? AppColors.danger
+                                : AppColors.primary,
+                          ),
+                        ),
+                      ),
+                      if (onTotalChange != null) ...[
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.edit_rounded,
+                          size: 13,
+                          color: remaining != null && remaining <= 3
+                              ? AppColors.danger
+                              : AppColors.primary,
+                        ),
+                      ],
+                    ],
                   ),
                 ),
+              ),
             ],
           ),
         ),
@@ -1192,11 +1459,27 @@ class _LeaveCounterRow extends StatelessWidget {
           onPressed: used > 0 ? () => onChange(used - 1) : null,
           icon: const Icon(Icons.remove_rounded, size: 18),
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Text(
-            '$used',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+        InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => _promptNumber(
+            context,
+            title: isEn ? 'Set $label Used' : 'تعديل المستخدم من $label',
+            initialValue: used,
+            onSubmit: onChange,
+          ),
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 40),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            alignment: Alignment.center,
+            child: Text(
+              '$used',
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                decoration: TextDecoration.underline,
+                decorationStyle: TextDecorationStyle.dotted,
+              ),
+            ),
           ),
         ),
         IconButton.outlined(
@@ -1205,6 +1488,158 @@ class _LeaveCounterRow extends StatelessWidget {
           icon: const Icon(Icons.add_rounded, size: 18),
         ),
       ],
+    );
+  }
+}
+
+class _OvertimeSettingsCard extends StatelessWidget {
+  final double hourlyRate;
+  final double overtimeMultiplier;
+  final double deductionMultiplier;
+  final String currencySymbol;
+  final bool isEn;
+  final void Function(
+    double rate,
+    double otMult,
+    double dedMult,
+    String currency,
+  ) onSave;
+
+  const _OvertimeSettingsCard({
+    required this.hourlyRate,
+    required this.overtimeMultiplier,
+    required this.deductionMultiplier,
+    required this.currencySymbol,
+    required this.isEn,
+    required this.onSave,
+  });
+
+  Future<void> _showEditDialog(BuildContext context) async {
+    final rateCtrl = TextEditingController(
+      text: hourlyRate > 0 ? hourlyRate.toStringAsFixed(1) : '',
+    );
+    final otCtrl = TextEditingController(text: overtimeMultiplier.toString());
+    final dedCtrl = TextEditingController(text: deductionMultiplier.toString());
+    final curCtrl = TextEditingController(text: currencySymbol);
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          isEn
+              ? 'Overtime & Deduction Rules'
+              : 'إعدادات الأوفر تايم والخصم',
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: rateCtrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: isEn ? 'Hourly Rate' : 'قيمة الساعة',
+                  hintText: '50',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: otCtrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: isEn ? 'Overtime Multiplier' : 'معامل الإضافي',
+                  helperText: isEn ? 'e.g. 1.5x' : 'مثلاً 1.5 = ساعة ونصف',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: dedCtrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: isEn
+                      ? 'Late Deduction Multiplier'
+                      : 'معامل خصم التأخير',
+                  helperText: isEn ? 'e.g. 1.0x' : 'مثلاً 1.0 = نفس قيمة الساعة',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: curCtrl,
+                decoration: InputDecoration(
+                  labelText: isEn ? 'Currency Symbol' : 'العملة',
+                  hintText: isEn ? 'EGP' : 'ج.م',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(isEn ? 'Cancel' : 'إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(isEn ? 'Save' : 'حفظ'),
+          ),
+        ],
+      ),
+    );
+
+    if (ok == true) {
+      final rate = double.tryParse(rateCtrl.text.trim()) ?? 0.0;
+      final ot = double.tryParse(otCtrl.text.trim()) ?? 1.5;
+      final ded = double.tryParse(dedCtrl.text.trim()) ?? 1.0;
+      final cur = curCtrl.text.trim().isEmpty
+          ? (isEn ? 'EGP' : 'ج.م')
+          : curCtrl.text.trim();
+      onSave(
+        rate.clamp(0.0, 100000.0),
+        ot.clamp(0.1, 10.0),
+        ded.clamp(0.0, 10.0),
+        cur,
+      );
+    }
+
+    rateCtrl.dispose();
+    otCtrl.dispose();
+    dedCtrl.dispose();
+    curCtrl.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final configured = hourlyRate > 0;
+    return ListTile(
+      leading: const Icon(Icons.calculate_rounded, color: AppColors.primary),
+      title: Text(
+        configured
+            ? (isEn
+                  ? 'Rate: ${hourlyRate.toStringAsFixed(1)} $currencySymbol / hr'
+                  : 'سعر الساعة: ${hourlyRate.toStringAsFixed(1)} $currencySymbol')
+            : (isEn
+                  ? 'Set Hourly Rate (optional)'
+                  : 'تحديد قيمة الساعة (اختياري)'),
+        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+      ),
+      subtitle: Text(
+        configured
+            ? (isEn
+                  ? 'Overtime: ${overtimeMultiplier}x • Deduction: ${deductionMultiplier}x'
+                  : 'الإضافي: ${overtimeMultiplier}x • الخصم: ${deductionMultiplier}x')
+            : (isEn
+                  ? 'Shows estimated overtime pay & late deductions in History and PDF reports'
+                  : 'يعرض الإضافي والخصومات التقديرية تلقائياً في السجل وتقرير PDF'),
+        style: const TextStyle(fontSize: 11.5),
+      ),
+      trailing: const Icon(Icons.edit_rounded, size: 18),
+      onTap: () => _showEditDialog(context),
     );
   }
 }

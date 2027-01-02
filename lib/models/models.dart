@@ -1040,6 +1040,7 @@ class AppSettings {
   final String alarmToneMode; // 'alarm' | 'ringtone' | 'notification'
   final int annualLeaveTotal;
   final int casualLeaveTotal;
+  final int sickLeaveTotal;
   final int annualLeaveUsed;
   final int casualLeaveUsed;
   final int sickLeaveUsed;
@@ -1047,6 +1048,22 @@ class AppSettings {
   final int preShiftReminderMinutes;
   final String autoBackupInterval; // 'off' | 'daily' | 'weekly' | 'monthly'
   final String? lastAutoBackupAt;
+
+  // --- مميزات v1.4.0 ---
+  final int rotationCycleStartDay; // 1..10
+  final bool rotationReverseOrder;
+  final int rotationMonthsCount;
+  final int rotationStartShiftIndex;
+  final double hourlyRate;
+  final double overtimeMultiplier;
+  final double deductionMultiplier;
+  final String currencySymbol;
+  final bool shiftChangeReminderEnabled;
+  final int shiftChangeReminderHour; // 17..23
+  final bool forgotCheckoutReminderEnabled;
+  final int forgotCheckoutDelayMinutes; // 15..120
+  final bool commuteReminderEnabled;
+  final int commuteMinutes; // 10..180
 
   const AppSettings({
     required this.globalSchedule,
@@ -1069,6 +1086,7 @@ class AppSettings {
     this.alarmToneMode = 'alarm',
     this.annualLeaveTotal = 21,
     this.casualLeaveTotal = 6,
+    this.sickLeaveTotal = 0,
     this.annualLeaveUsed = 0,
     this.casualLeaveUsed = 0,
     this.sickLeaveUsed = 0,
@@ -1076,6 +1094,20 @@ class AppSettings {
     this.preShiftReminderMinutes = 10,
     this.autoBackupInterval = 'weekly',
     this.lastAutoBackupAt,
+    this.rotationCycleStartDay = 2,
+    this.rotationReverseOrder = false,
+    this.rotationMonthsCount = 3,
+    this.rotationStartShiftIndex = 0,
+    this.hourlyRate = 0.0,
+    this.overtimeMultiplier = 1.5,
+    this.deductionMultiplier = 1.0,
+    this.currencySymbol = 'ج.م',
+    this.shiftChangeReminderEnabled = true,
+    this.shiftChangeReminderHour = 20,
+    this.forgotCheckoutReminderEnabled = true,
+    this.forgotCheckoutDelayMinutes = 30,
+    this.commuteReminderEnabled = false,
+    this.commuteMinutes = 30,
   });
 
   factory AppSettings.defaults() =>
@@ -1105,6 +1137,7 @@ class AppSettings {
     String? alarmToneMode,
     int? annualLeaveTotal,
     int? casualLeaveTotal,
+    int? sickLeaveTotal,
     int? annualLeaveUsed,
     int? casualLeaveUsed,
     int? sickLeaveUsed,
@@ -1112,6 +1145,20 @@ class AppSettings {
     int? preShiftReminderMinutes,
     String? autoBackupInterval,
     String? lastAutoBackupAt,
+    int? rotationCycleStartDay,
+    bool? rotationReverseOrder,
+    int? rotationMonthsCount,
+    int? rotationStartShiftIndex,
+    double? hourlyRate,
+    double? overtimeMultiplier,
+    double? deductionMultiplier,
+    String? currencySymbol,
+    bool? shiftChangeReminderEnabled,
+    int? shiftChangeReminderHour,
+    bool? forgotCheckoutReminderEnabled,
+    int? forgotCheckoutDelayMinutes,
+    bool? commuteReminderEnabled,
+    int? commuteMinutes,
   }) {
     return AppSettings(
       globalSchedule: globalSchedule ?? this.globalSchedule,
@@ -1135,6 +1182,7 @@ class AppSettings {
       alarmToneMode: alarmToneMode ?? this.alarmToneMode,
       annualLeaveTotal: annualLeaveTotal ?? this.annualLeaveTotal,
       casualLeaveTotal: casualLeaveTotal ?? this.casualLeaveTotal,
+      sickLeaveTotal: sickLeaveTotal ?? this.sickLeaveTotal,
       annualLeaveUsed: annualLeaveUsed ?? this.annualLeaveUsed,
       casualLeaveUsed: casualLeaveUsed ?? this.casualLeaveUsed,
       sickLeaveUsed: sickLeaveUsed ?? this.sickLeaveUsed,
@@ -1144,6 +1192,27 @@ class AppSettings {
           preShiftReminderMinutes ?? this.preShiftReminderMinutes,
       autoBackupInterval: autoBackupInterval ?? this.autoBackupInterval,
       lastAutoBackupAt: lastAutoBackupAt ?? this.lastAutoBackupAt,
+      rotationCycleStartDay:
+          rotationCycleStartDay ?? this.rotationCycleStartDay,
+      rotationReverseOrder: rotationReverseOrder ?? this.rotationReverseOrder,
+      rotationMonthsCount: rotationMonthsCount ?? this.rotationMonthsCount,
+      rotationStartShiftIndex:
+          rotationStartShiftIndex ?? this.rotationStartShiftIndex,
+      hourlyRate: hourlyRate ?? this.hourlyRate,
+      overtimeMultiplier: overtimeMultiplier ?? this.overtimeMultiplier,
+      deductionMultiplier: deductionMultiplier ?? this.deductionMultiplier,
+      currencySymbol: currencySymbol ?? this.currencySymbol,
+      shiftChangeReminderEnabled:
+          shiftChangeReminderEnabled ?? this.shiftChangeReminderEnabled,
+      shiftChangeReminderHour:
+          shiftChangeReminderHour ?? this.shiftChangeReminderHour,
+      forgotCheckoutReminderEnabled:
+          forgotCheckoutReminderEnabled ?? this.forgotCheckoutReminderEnabled,
+      forgotCheckoutDelayMinutes:
+          forgotCheckoutDelayMinutes ?? this.forgotCheckoutDelayMinutes,
+      commuteReminderEnabled:
+          commuteReminderEnabled ?? this.commuteReminderEnabled,
+      commuteMinutes: commuteMinutes ?? this.commuteMinutes,
     );
   }
 
@@ -1168,6 +1237,7 @@ class AppSettings {
     'alarmToneMode': alarmToneMode,
     'annualLeaveTotal': annualLeaveTotal,
     'casualLeaveTotal': casualLeaveTotal,
+    'sickLeaveTotal': sickLeaveTotal,
     'annualLeaveUsed': annualLeaveUsed,
     'casualLeaveUsed': casualLeaveUsed,
     'sickLeaveUsed': sickLeaveUsed,
@@ -1175,6 +1245,20 @@ class AppSettings {
     'preShiftReminderMinutes': preShiftReminderMinutes,
     'autoBackupInterval': autoBackupInterval,
     'lastAutoBackupAt': lastAutoBackupAt,
+    'rotationCycleStartDay': rotationCycleStartDay,
+    'rotationReverseOrder': rotationReverseOrder,
+    'rotationMonthsCount': rotationMonthsCount,
+    'rotationStartShiftIndex': rotationStartShiftIndex,
+    'hourlyRate': hourlyRate,
+    'overtimeMultiplier': overtimeMultiplier,
+    'deductionMultiplier': deductionMultiplier,
+    'currencySymbol': currencySymbol,
+    'shiftChangeReminderEnabled': shiftChangeReminderEnabled,
+    'shiftChangeReminderHour': shiftChangeReminderHour,
+    'forgotCheckoutReminderEnabled': forgotCheckoutReminderEnabled,
+    'forgotCheckoutDelayMinutes': forgotCheckoutDelayMinutes,
+    'commuteReminderEnabled': commuteReminderEnabled,
+    'commuteMinutes': commuteMinutes,
   };
 
   factory AppSettings.fromMap(Map<String, dynamic> map) {
@@ -1203,6 +1287,7 @@ class AppSettings {
       alarmToneMode: map['alarmToneMode'] as String? ?? 'alarm',
       annualLeaveTotal: (map['annualLeaveTotal'] as num?)?.toInt() ?? 21,
       casualLeaveTotal: (map['casualLeaveTotal'] as num?)?.toInt() ?? 6,
+      sickLeaveTotal: (map['sickLeaveTotal'] as num?)?.toInt() ?? 0,
       annualLeaveUsed: (map['annualLeaveUsed'] as num?)?.toInt() ?? 0,
       casualLeaveUsed: (map['casualLeaveUsed'] as num?)?.toInt() ?? 0,
       sickLeaveUsed: (map['sickLeaveUsed'] as num?)?.toInt() ?? 0,
@@ -1212,6 +1297,36 @@ class AppSettings {
           (map['preShiftReminderMinutes'] as num?)?.toInt() ?? 10,
       autoBackupInterval: map['autoBackupInterval'] as String? ?? 'weekly',
       lastAutoBackupAt: map['lastAutoBackupAt'] as String?,
+      rotationCycleStartDay:
+          ((map['rotationCycleStartDay'] as num?)?.toInt() ?? 2).clamp(1, 10),
+      rotationReverseOrder: map['rotationReverseOrder'] as bool? ?? false,
+      rotationMonthsCount:
+          ((map['rotationMonthsCount'] as num?)?.toInt() ?? 3).clamp(1, 12),
+      rotationStartShiftIndex:
+          (map['rotationStartShiftIndex'] as num?)?.toInt() ?? 0,
+      hourlyRate: (map['hourlyRate'] as num?)?.toDouble() ?? 0.0,
+      overtimeMultiplier:
+          (map['overtimeMultiplier'] as num?)?.toDouble() ?? 1.5,
+      deductionMultiplier:
+          (map['deductionMultiplier'] as num?)?.toDouble() ?? 1.0,
+      currencySymbol: map['currencySymbol'] as String? ?? 'ج.م',
+      shiftChangeReminderEnabled:
+          map['shiftChangeReminderEnabled'] as bool? ?? true,
+      shiftChangeReminderHour:
+          ((map['shiftChangeReminderHour'] as num?)?.toInt() ?? 20).clamp(
+            12,
+            23,
+          ),
+      forgotCheckoutReminderEnabled:
+          map['forgotCheckoutReminderEnabled'] as bool? ?? true,
+      forgotCheckoutDelayMinutes:
+          ((map['forgotCheckoutDelayMinutes'] as num?)?.toInt() ?? 30).clamp(
+            5,
+            180,
+          ),
+      commuteReminderEnabled: map['commuteReminderEnabled'] as bool? ?? false,
+      commuteMinutes:
+          ((map['commuteMinutes'] as num?)?.toInt() ?? 30).clamp(5, 180),
     );
   }
 }

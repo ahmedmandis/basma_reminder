@@ -1,8 +1,11 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/models.dart';
+import '../services/app_controller.dart';
+import '../services/report_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 
@@ -250,11 +253,20 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
     final shiftCount = widget.schedule.shiftSystem.shiftCount;
     DateTime startDate = DateTime.now();
     int totalDays = 30;
-    int presetIndex = 0; // 0 = 10-day monthly cycle (2-11 / 12-21 / 22-1)
-    int startShiftFor10Day = 0;
-    int monthsFor10Day = 3;
-    int cycleStartDay = 2;
-    bool reverseOrder = false;
+    int presetIndex = 0; // 0 = 10-day monthly cycle
+    AppController? controller;
+    try {
+      controller = context.read<AppController>();
+    } catch (_) {}
+    final savedSettings = controller?.settings;
+    int startShiftFor10Day = (savedSettings?.rotationStartShiftIndex ?? 0)
+        .clamp(0, shiftCount - 1);
+    int monthsFor10Day = (savedSettings?.rotationMonthsCount ?? 3).clamp(1, 12);
+    int cycleStartDay = (savedSettings?.rotationCycleStartDay ?? 2).clamp(
+      1,
+      10,
+    );
+    bool reverseOrder = savedSettings?.rotationReverseOrder ?? false;
 
     String month10CycleLabel(int startDay) {
       final p1End = startDay + 9;
@@ -624,6 +636,16 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
                           ],
                         ),
                       );
+                      if (controller != null) {
+                        controller.updateSettings(
+                          controller.settings.copyWith(
+                            rotationCycleStartDay: cycleStartDay,
+                            rotationReverseOrder: reverseOrder,
+                            rotationMonthsCount: monthsFor10Day,
+                            rotationStartShiftIndex: startShiftFor10Day,
+                          ),
+                        );
+                      }
                       Navigator.pop(ctx);
                     },
                     icon: const Icon(Icons.auto_awesome_rounded),
@@ -951,11 +973,130 @@ class _ShiftCalendarWidgetState extends State<ShiftCalendarWidget> {
           // قائمة المدد المحفوظة (الوردية الحالية أولاً ← ثم القادمة ← ثم المنتهية)
           if (assignments.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Text(
-              isEn
-                  ? 'Saved ranges (${assignments.length}):'
-                  : 'المدد المحفوظة (${assignments.length}):',
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    isEn
+                        ? 'Saved ranges (${assignments.length}):'
+                        : 'المدد المحفوظة (${assignments.length}):',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: () async {
+                    try {
+                      await ReportService.shareShiftIcsCalendar(
+                        schedule: widget.schedule,
+                        isEn: isEn,
+                      );
+                    } catch (e) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              isEn
+                                  ? 'Export failed: $e'
+                                  : 'تعذّر التصدير: $e',
+                            ),
+                          ),
+                        );
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.event_available_rounded, size: 15),
+                  label: Text(
+                    isEn ? '.ics' : 'تقويم .ics',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+              ],
+            ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                if (() {
+                  final now = DateTime.now();
+                  final today = DateTime(now.year, now.month, now.day);
+                  return assignments.any((a) => a.normalizedEnd.isBefore(today));
+                }())
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: const Icon(Icons.cleaning_services_rounded, size: 14),
+                    label: Text(
+                      isEn ? 'Clear expired' : 'مسح المنتهي',
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    onPressed: () {
+                      final now = DateTime.now();
+                      final today = DateTime(now.year, now.month, now.day);
+                      final kept = assignments
+                          .where((a) => !a.normalizedEnd.isBefore(today))
+                          .toList();
+                      widget.onChanged(
+                        widget.schedule.copyWith(calendarAssignments: kept),
+                      );
+                    },
+                  ),
+                ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: Icon(
+                    Icons.delete_sweep_rounded,
+                    size: 14,
+                    color: AppColors.danger,
+                  ),
+                  label: Text(
+                    isEn ? 'Clear all' : 'مسح الكل',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: AppColors.danger,
+                    ),
+                  ),
+                  onPressed: () async {
+                    final confirm = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: Text(
+                          isEn
+                              ? 'Clear all shift ranges?'
+                              : 'مسح جميع المدد المحفوظة؟',
+                        ),
+                        content: Text(
+                          isEn
+                              ? 'This will remove all ${assignments.length} saved ranges from the calendar.'
+                              : 'سيتم حذف جميع المدد المحفوظة (${assignments.length}) من التقويم نهائياً.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: Text(s.cancel),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppColors.danger,
+                            ),
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: Text(isEn ? 'Clear' : 'مسح'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirm == true) {
+                      widget.onChanged(
+                        widget.schedule.copyWith(calendarAssignments: const []),
+                      );
+                    }
+                  },
+                ),
+              ],
             ),
             const SizedBox(height: 6),
             ...() {

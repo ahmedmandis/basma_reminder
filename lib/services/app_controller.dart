@@ -151,6 +151,10 @@ class AppController extends ChangeNotifier {
 
     try {
       await NotificationService.schedulePreShiftReminders(settings: _settings);
+      await NotificationService.scheduleSmartReminders(
+        settings: _settings,
+        records: _records,
+      );
     } catch (_) {}
 
     try {
@@ -246,6 +250,10 @@ class AppController extends ChangeNotifier {
     await _storage?.saveSettings(_settings);
     try {
       await NotificationService.schedulePreShiftReminders(settings: _settings);
+      await NotificationService.scheduleSmartReminders(
+        settings: _settings,
+        records: _records,
+      );
     } catch (_) {}
     await _syncWidget();
     notifyListeners();
@@ -305,6 +313,10 @@ class AppController extends ChangeNotifier {
     await _storage?.saveSettings(_settings);
     try {
       await NotificationService.schedulePreShiftReminders(settings: _settings);
+      await NotificationService.scheduleSmartReminders(
+        settings: _settings,
+        records: _records,
+      );
     } catch (_) {}
     await _syncWidget();
     notifyListeners();
@@ -338,6 +350,10 @@ class AppController extends ChangeNotifier {
     await _storage?.saveSettings(_settings);
     try {
       await NotificationService.schedulePreShiftReminders(settings: _settings);
+      await NotificationService.scheduleSmartReminders(
+        settings: _settings,
+        records: _records,
+      );
     } catch (_) {}
     await _syncWidget();
     notifyListeners();
@@ -761,6 +777,10 @@ class AppController extends ChangeNotifier {
     await _storage?.saveSettings(_settings);
     try {
       await NotificationService.schedulePreShiftReminders(settings: _settings);
+      await NotificationService.scheduleSmartReminders(
+        settings: _settings,
+        records: _records,
+      );
     } catch (_) {}
     await recalculateAllLateMinutes();
     if (monitoringChanged) {
@@ -1103,6 +1123,10 @@ class AppController extends ChangeNotifier {
     await _storage?.saveSettings(_settings);
     try {
       await NotificationService.schedulePreShiftReminders(settings: _settings);
+      await NotificationService.scheduleSmartReminders(
+        settings: _settings,
+        records: _records,
+      );
     } catch (_) {}
     await _storage?.savePendingReminder(null);
     await _syncNativeGeofences();
@@ -1149,6 +1173,10 @@ class AppController extends ChangeNotifier {
     await _storage?.saveSettings(_settings);
     try {
       await NotificationService.schedulePreShiftReminders(settings: _settings);
+      await NotificationService.scheduleSmartReminders(
+        settings: _settings,
+        records: _records,
+      );
     } catch (_) {}
     await _storage?.savePendingReminder(null);
     await _syncNativeGeofences();

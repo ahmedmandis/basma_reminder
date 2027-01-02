@@ -169,6 +169,32 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
                         ),
                       ],
                     ),
+                    if (report.monthTrendSummary != null) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: (report.healthScoreDelta >= 0
+                                  ? AppColors.success
+                                  : AppColors.warning)
+                              .withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          report.monthTrendSummary!,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: report.healthScoreDelta >= 0
+                                ? AppColors.success
+                                : AppColors.warning,
+                          ),
+                        ),
+                      ),
+                    ],
                     if (report.tips.isNotEmpty) ...[
                       const SizedBox(height: 8),
                       Text(

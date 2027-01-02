@@ -646,4 +646,265 @@ class NotificationService {
       }
     }
   }
+
+  // --- تذكيرات ذكية جديدة في v1.4.0 ---
+  static const int _kShiftChangeBaseId = 9400;
+  static const int _kMaxShiftChangeSlots = 10;
+  static const int _kCommuteBaseId = 9450;
+  static const int _kMaxCommuteSlots = 14;
+  static const int _kForgotCheckoutNotificationId = 9500;
+
+  /// يحسب تنبيهات «الليلة قبل تغيير الوردية» من جدول التقويم.
+  static List<({DateTime remindAt, DateTime shiftStart, ShiftWindow shift})>
+  computeShiftChangeReminders({
+    required AppSettings settings,
+    DateTime? nowOverride,
+    int daysAhead = 60,
+  }) {
+    final now = nowOverride ?? DateTime.now();
+    final schedule = settings.globalSchedule;
+    final allShifts = schedule.getShifts();
+    final out = <({DateTime remindAt, DateTime shiftStart, ShiftWindow shift})>[];
+
+    if (schedule.calendarAssignments.isEmpty ||
+        schedule.shiftSystem == ShiftSystem.fixed) {
+      return out;
+    }
+
+    int? prevShiftIndex;
+    for (var d = 0; d <= daysAhead; d++) {
+      final date = DateTime(now.year, now.month, now.day).add(Duration(days: d));
+      final assign = schedule.assignmentForDate(date);
+      final curIdx = (assign != null && !assign.isDayOff)
+          ? assign.shiftIndex
+          : null;
+      if (d > 0 && curIdx != null && prevShiftIndex != null && curIdx != prevShiftIndex) {
+        final matched = allShifts.where((s) => s.index == curIdx).toList();
+        if (matched.isNotEmpty) {
+          final sh = matched.first;
+          final shiftStart = DateTime(
+            date.year,
+            date.month,
+            date.day,
+            sh.startHour,
+            sh.startMinute,
+          );
+          final prevDay = date.subtract(const Duration(days: 1));
+          final remindAt = DateTime(
+            prevDay.year,
+            prevDay.month,
+            prevDay.day,
+            settings.shiftChangeReminderHour.clamp(12, 23),
+            0,
+          );
+          if (remindAt.isAfter(now)) {
+            out.add((remindAt: remindAt, shiftStart: shiftStart, shift: sh));
+          }
+        }
+      }
+      prevShiftIndex = curIdx;
+    }
+    return out.length > _kMaxShiftChangeSlots
+        ? out.sublist(0, _kMaxShiftChangeSlots)
+        : out;
+  }
+
+  /// يحسب مواعيد تذكير «امتى أتحرك؟» حسب مدة المشوار المعتادة قبل بداية الشفت.
+  static List<({DateTime remindAt, DateTime shiftStart, ShiftWindow shift})>
+  computeCommuteReminders({
+    required AppSettings settings,
+    DateTime? nowOverride,
+    int daysAhead = 7,
+  }) {
+    final now = nowOverride ?? DateTime.now();
+    final schedule = settings.globalSchedule;
+    final offset = Duration(minutes: settings.commuteMinutes.clamp(5, 180));
+    final allShifts = schedule.getShifts();
+    final out = <({DateTime remindAt, DateTime shiftStart, ShiftWindow shift})>[];
+
+    for (var d = 0; d < daysAhead; d++) {
+      final date = DateTime(now.year, now.month, now.day).add(Duration(days: d));
+      if (settings.skipEgyptianHolidays && EgyptHolidays.isHoliday(date)) {
+        continue;
+      }
+      final assign = schedule.assignmentForDate(date);
+      List<ShiftWindow> dayShifts;
+      if (assign != null) {
+        if (assign.isDayOff) continue;
+        dayShifts = allShifts.where((s) => s.index == assign.shiftIndex).toList();
+      } else if (schedule.workingDays.contains(date.weekday)) {
+        dayShifts = schedule.getActiveShifts();
+      } else {
+        continue;
+      }
+
+      for (final sh in dayShifts) {
+        final shiftStart = DateTime(
+          date.year,
+          date.month,
+          date.day,
+          sh.startHour,
+          sh.startMinute,
+        );
+        final remindAt = shiftStart.subtract(offset);
+        if (remindAt.isAfter(now)) {
+          out.add((remindAt: remindAt, shiftStart: shiftStart, shift: sh));
+        }
+      }
+    }
+    out.sort((a, b) => a.remindAt.compareTo(b.remindAt));
+    return out.length > _kMaxCommuteSlots
+        ? out.sublist(0, _kMaxCommuteSlots)
+        : out;
+  }
+
+  static Future<void> _scheduleSafe({
+    required int id,
+    required DateTime when,
+    required NotificationDetails details,
+    required String title,
+    required String body,
+  }) async {
+    final scheduled = tz.TZDateTime.from(when, tz.local);
+    try {
+      await _plugin.zonedSchedule(
+        id: id,
+        scheduledDate: scheduled,
+        notificationDetails: details,
+        androidScheduleMode: AndroidScheduleMode.exactAllowWhileIdle,
+        title: title,
+        body: body,
+      );
+    } catch (_) {
+      try {
+        await _plugin.zonedSchedule(
+          id: id,
+          scheduledDate: scheduled,
+          notificationDetails: details,
+          androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+          title: title,
+          body: body,
+        );
+      } catch (_) {}
+    }
+  }
+
+  static Future<void> cancelSmartReminders() async {
+    try {
+      for (var i = 0; i < _kMaxShiftChangeSlots; i++) {
+        await _plugin.cancel(id: _kShiftChangeBaseId + i);
+      }
+      for (var i = 0; i < _kMaxCommuteSlots; i++) {
+        await _plugin.cancel(id: _kCommuteBaseId + i);
+      }
+      await _plugin.cancel(id: _kForgotCheckoutNotificationId);
+    } catch (_) {}
+  }
+
+  /// يجدول كل التنبيهات الذكية معاً: تغيير الوردية + «امتى أتحرك؟» + نسيان بصمة الانصراف.
+  static Future<void> scheduleSmartReminders({
+    required AppSettings settings,
+    required List<AttendanceRecord> records,
+  }) async {
+    await initialize();
+    await cancelSmartReminders();
+    if (!settings.isMonitoringActive) return;
+
+    final isEn = settings.isEnglish;
+    final details = _buildDetails(
+      isAlarm: false,
+      enableSound: settings.enableSound,
+      enableVibration: settings.enableVibration,
+      isEn: isEn,
+      alarmToneMode: settings.alarmToneMode,
+    );
+
+    // 1) تنبيه الليلة قبل تغيير الوردية
+    if (settings.shiftChangeReminderEnabled) {
+      final changes = computeShiftChangeReminders(settings: settings);
+      for (var i = 0; i < changes.length; i++) {
+        final item = changes[i];
+        final name = item.shift.shortName(isEn: isEn);
+        final startTime = formatTime12(item.shiftStart, isEn: isEn);
+        await _scheduleSafe(
+          id: _kShiftChangeBaseId + i,
+          when: item.remindAt,
+          details: details,
+          title: isEn
+              ? '🔄 Shift Change Tomorrow: $name'
+              : '🔄 بكرة تغيير الوردية: $name',
+          body: isEn
+              ? 'Your new shift ($name) starts tomorrow at $startTime.'
+              : 'تبدأ ورديتك الجديدة ($name) غداً الساعة $startTime — بالتوفيق!',
+        );
+      }
+    }
+
+    // 2) تذكير «امتى أتحرك؟»
+    if (settings.commuteReminderEnabled) {
+      final mins = settings.commuteMinutes.clamp(5, 180);
+      final items = computeCommuteReminders(settings: settings);
+      for (var i = 0; i < items.length; i++) {
+        final item = items[i];
+        final name = item.shift.shortName(isEn: isEn);
+        final startTime = formatTime12(item.shiftStart, isEn: isEn);
+        await _scheduleSafe(
+          id: _kCommuteBaseId + i,
+          when: item.remindAt,
+          details: details,
+          title: isEn
+              ? '🚗 Time to leave for work ($name)'
+              : '🚗 وقت التحرك للشغل ($name)',
+          body: isEn
+              ? 'Leave now (~${mins}m commute) to reach work before $startTime.'
+              : 'اتحرك دلوقتي (مشوارك ~$mins د) عشان توصل قبل بداية الشفت $startTime.',
+        );
+      }
+    }
+
+    // 3) تنبيه نسيان بصمة الانصراف اليوم
+    if (settings.forgotCheckoutReminderEnabled) {
+      final now = DateTime.now();
+      final todayRecs = records
+          .where((r) => isSameDay(r.triggeredAt, now) && !r.isSimulated)
+          .toList();
+      final hasEnter = todayRecs.any(
+        (r) => r.eventType == AttendanceEventType.enter,
+      );
+      final hasExit = todayRecs.any(
+        (r) => r.eventType == AttendanceEventType.exit,
+      );
+      final shift = settings.globalSchedule.currentShiftAt(now);
+      if (hasEnter && !hasExit && shift != null) {
+        final start = DateTime(
+          now.year,
+          now.month,
+          now.day,
+          shift.startHour,
+          shift.startMinute,
+        );
+        var shiftEnd = start.add(Duration(minutes: shift.durationMinutes));
+        if (now.isBefore(start) && shift.crossesMidnight) {
+          shiftEnd = shiftEnd.subtract(const Duration(days: 1));
+        }
+        final delay = Duration(
+          minutes: settings.forgotCheckoutDelayMinutes.clamp(5, 180),
+        );
+        final fireAt = shiftEnd.add(delay);
+        if (fireAt.isAfter(now)) {
+          await _scheduleSafe(
+            id: _kForgotCheckoutNotificationId,
+            when: fireAt,
+            details: details,
+            title: isEn
+                ? '⚠️ Did you forget to punch out?'
+                : '⚠️ هل نسيت بصمة الانصراف؟',
+            body: isEn
+                ? 'Your shift ended and no check-out punch was logged today.'
+                : 'الشفت خلص النهاردة ولسه مسجلتش بصمة انصراف!',
+          );
+        }
+      }
+    }
+  }
 }

@@ -34,5 +34,23 @@ class MainActivity : FlutterFragmentActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.basma.reminder/pdf",
+        ).setMethodCallHandler { call, result ->
+            if (call.method == "generateMonthlyPdf") {
+                try {
+                    @Suppress("UNCHECKED_CAST")
+                    val args = call.arguments as? Map<String, Any?> ?: emptyMap()
+                    val path = BasmatiPdfGenerator.generateMonthlyPdf(args)
+                    result.success(path)
+                } catch (e: Exception) {
+                    result.error("PDF_ERROR", e.message, null)
+                }
+            } else {
+                result.notImplemented()
+            }
+        }
     }
 }

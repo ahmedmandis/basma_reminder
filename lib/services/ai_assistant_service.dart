@@ -15,6 +15,11 @@ class AiInsightsReport {
   final String? worstWeekdayName;
   final int recommendedLeaveEarlierMin;
   final List<String> tips;
+  final int prevMonthLateCount;
+  final int prevMonthLateMinutes;
+  final int prevMonthHealthScore;
+  final int healthScoreDelta;
+  final String? monthTrendSummary;
 
   const AiInsightsReport({
     required this.healthScore,
@@ -26,6 +31,11 @@ class AiInsightsReport {
     this.worstWeekdayName,
     this.recommendedLeaveEarlierMin = 0,
     this.tips = const [],
+    this.prevMonthLateCount = 0,
+    this.prevMonthLateMinutes = 0,
+    this.prevMonthHealthScore = 0,
+    this.healthScoreDelta = 0,
+    this.monthTrendSummary,
   });
 }
 
@@ -245,6 +255,53 @@ class AiAssistantService {
       );
     }
 
+    // مقارنة الالتزام بالشهر السابق.
+    final prevMonthDate = DateTime(now.year, now.month - 1, 1);
+    final prevMonthRecs = realRecords
+        .where(
+          (r) =>
+              r.triggeredAt.year == prevMonthDate.year &&
+              r.triggeredAt.month == prevMonthDate.month,
+        )
+        .toList();
+    final prevEnters = prevMonthRecs
+        .where((r) => r.eventType == AttendanceEventType.enter)
+        .toList();
+    final prevLateEnters = prevEnters.where((r) => r.isLate).toList();
+    final prevLateMinutes = prevLateEnters.fold<int>(
+      0,
+      (sum, r) => sum + (r.lateMinutes ?? 0),
+    );
+    final prevPendingCount = prevMonthRecs
+        .where((r) => r.status == AttendanceStatus.pending)
+        .length;
+    var prevScore = 100;
+    if (prevEnters.isNotEmpty) {
+      prevScore -= math.min(
+        45,
+        prevLateEnters.length * 7 + (prevLateMinutes ~/ 15),
+      );
+      prevScore -= math.min(20, prevPendingCount * 5);
+      prevScore = prevScore.clamp(15, 100);
+    }
+    final delta = prevEnters.isNotEmpty ? (score - prevScore) : 0;
+    String? trendSummary;
+    if (prevEnters.isNotEmpty) {
+      if (delta > 0) {
+        trendSummary = isEn
+            ? '↑ +$delta pts vs last month (${prevLateMinutes}m late last mo)'
+            : '↑ أفضل من الشهر الماضي بـ +$delta نقطة (تأخير السابق: $prevLateMinutes د)';
+      } else if (delta < 0) {
+        trendSummary = isEn
+            ? '↓ $delta pts vs last month (${prevLateMinutes}m late last mo)'
+            : '↓ أقل من الشهر الماضي بـ ${delta.abs()} نقطة (تأخير السابق: $prevLateMinutes د)';
+      } else {
+        trendSummary = isEn
+            ? '→ Same score as last month ($prevScore/100)'
+            : '→ نفس مستوى الشهر الماضي ($prevScore/100)';
+      }
+    }
+
     return AiInsightsReport(
       healthScore: score,
       monthLateCount: lateEnters.length,
@@ -255,6 +312,11 @@ class AiAssistantService {
       worstWeekdayName: worstWeekdayName,
       recommendedLeaveEarlierMin: leaveEarlier,
       tips: tips,
+      prevMonthLateCount: prevLateEnters.length,
+      prevMonthLateMinutes: prevLateMinutes,
+      prevMonthHealthScore: prevEnters.isNotEmpty ? prevScore : 0,
+      healthScoreDelta: delta,
+      monthTrendSummary: trendSummary,
     );
   }
 
@@ -309,10 +371,29 @@ class AiAssistantService {
                 ? '\n• Most late day: ${report.worstWeekdayName}'
                 : '\n• أكثر يوم تأخير: ${report.worstWeekdayName}')
           : '';
+      final trendPart = report.monthTrendSummary != null
+          ? '\n• ${report.monthTrendSummary}'
+          : '';
       return AiReply(
         isEn
-            ? 'Late summary this month:\n• Late days: ${report.monthLateCount}\n• Total late: ${report.monthLateMinutes} min$dayPart\n• Tip: leave ${report.recommendedLeaveEarlierMin} min earlier.\n• Score: ${report.healthScore}/100'
-            : 'ملخص تأخيرك هذا الشهر:\n• عدد مرات التأخير: ${report.monthLateCount}\n• إجمالي الدقائق: ${report.monthLateMinutes} دقيقة$dayPart\n• التوصية الذكية: تحرّك أبدر ${report.recommendedLeaveEarlierMin} دقيقة.\n• درجة التزامك: ${report.healthScore}/100',
+            ? 'Late summary this month:\n• Late days: ${report.monthLateCount}\n• Total late: ${report.monthLateMinutes} min$dayPart$trendPart\n• Tip: leave ${report.recommendedLeaveEarlierMin} min earlier.\n• Score: ${report.healthScore}/100'
+            : 'ملخص تأخيرك هذا الشهر:\n• عدد مرات التأخير: ${report.monthLateCount}\n• إجمالي الدقائق: ${report.monthLateMinutes} دقيقة$dayPart$trendPart\n• التوصية الذكية: تحرّك أبدر ${report.recommendedLeaveEarlierMin} دقيقة.\n• درجة التزامك: ${report.healthScore}/100',
+      );
+    }
+
+    // 2.5) مقارنة بالشهر الماضي
+    if (hasAny(['مقارن', 'الشهر الماضي', 'اللي فات', 'السابق', 'compare', 'last month', 'trend'])) {
+      if (report.monthTrendSummary == null) {
+        return AiReply(
+          isEn
+              ? 'Not enough data from last month yet to compare. Current score: ${report.healthScore}/100.'
+              : 'مفيش بيانات كافية من الشهر اللي فات للمقارنة حالياً. درجة التزامك الحالية: ${report.healthScore}/100.',
+        );
+      }
+      return AiReply(
+        isEn
+            ? 'Month-over-month comparison:\n• This month score: ${report.healthScore}/100 (${report.monthLateMinutes}m late)\n• Last month score: ${report.prevMonthHealthScore}/100 (${report.prevMonthLateMinutes}m late)\n• ${report.monthTrendSummary}'
+            : 'مقارنة التزامك بالشهر اللي فات:\n• الشهر الحالي: ${report.healthScore}/100 (تأخير ${report.monthLateMinutes} د)\n• الشهر الماضي: ${report.prevMonthHealthScore}/100 (تأخير ${report.prevMonthLateMinutes} د)\n• ${report.monthTrendSummary}',
       );
     }
 

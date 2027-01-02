@@ -93,18 +93,19 @@ class BasmatiWidgetProvider : HomeWidgetProvider() {
         }
     }
 
-    private data class LiveProgress(
-        val daysInfo: String,
-        val timeLeft: String,
-        val progressPercent: Int,
-    )
+    companion object {
+        internal data class LiveProgress(
+            val daysInfo: String,
+            val timeLeft: String,
+            val progressPercent: Int,
+        )
 
-    private fun computeLiveProgress(
-        widgetData: SharedPreferences,
-        fallbackDaysInfo: String,
-        fallbackTimeLeft: String,
-        fallbackProgress: Int,
-    ): LiveProgress {
+        internal fun computeLiveProgress(
+            widgetData: SharedPreferences,
+            fallbackDaysInfo: String,
+            fallbackTimeLeft: String,
+            fallbackProgress: Int,
+        ): LiveProgress {
         return try {
             val isEn = widgetData.getString("meta_is_en", "0") == "1"
             val isDayOff = widgetData.getString("meta_is_day_off", "0") == "1"
@@ -281,5 +282,6 @@ class BasmatiWidgetProvider : HomeWidgetProvider() {
                 else -> "$mins د"
             }
         }
+    }
     }
 }
